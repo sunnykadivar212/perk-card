@@ -1,0 +1,91 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --brand: #237A3B;
+  --brand-rgb: 35 122 59;
+  --brand-fg: #6EE787;
+  --brand-dark: #1B5D2D;
+  --brand-deep: #144722;
+  --brand-rich: #3E8A52;
+  --brand-light: #1A3420;
+  --brand-light-rgb: 26 52 32;
+  --accent: #E6A817;
+  --accent-rgb: 230 168 23;
+  --danger: #EF4444;
+  --success: #22C55E;
+  --ink: #F5EFE6;
+  --ink-rgb: 245 239 230;
+  --muted: #9CA89C;
+  --muted-rgb: 156 168 156;
+  --bg: #101511;
+  --bg-rgb: 16 21 17;
+  --card: #182019;
+  --card-rgb: 24 32 25;
+  --surface: #212B22;
+  --surface-rgb: 33 43 34;
+  --line: #2E3C2F;
+  --line-rgb: 46 60 47;
+  --radius: 16px;
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: 'Inter', 'Poppins', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  overflow-x: hidden;
+}
+
+/* Accessible focus ring */
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Custom subtle scrollbars for phone frame */
+.phone-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.phone-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.phone-scroll::-webkit-scrollbar-thumb {
+  background: rgba(156, 168, 156, 0.28);
+  border-radius: 9999px;
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+.scan-pulse-ring {
+  animation: pulseRing 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .scan-pulse-ring {
+    animation: none;
+  }
+}

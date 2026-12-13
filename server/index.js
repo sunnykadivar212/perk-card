@@ -1,0 +1,1417 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SEED_BUSINESS } from '../src/data/seed.js';
+import {
+  createSessionToken,
+  hashSecret,
+  PLAN_LIMITS,
+  SUPERADMIN_CONFIG,
+  verifySecret,
+} from './auth.js';
+import {
+  db,
+  getAllStoresOverview,
+  getStoreBySlug,
+  getStoreState,
+  initDatabase,
+  resetDemoStore,
+} from './db.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = join(__dirname, '..', 'dist');
+const PORT = Number(process.env.PORT || 3001);
+
+initDatabase();
+
+// SSE clients grouped by storeSlug
+const sseClients = new Map();
+
+function broadcastStoreUpdate(slug, reason = 'update') {
+  const clients = sseClients.get(slug);
+  if (!clients || clients.size === 0) return;
+  const payload = `event: store-update\ndata: ${JSON.stringify({
+    slug,
+    reason,
+    at: new Date().toISOString(),
+  })}\n\n`;
+  for (const res of clients) {
+    try {
+      res.write(payload);
+    } catch {
+      clients.delete(res);
+    }
+  }
+}
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function randomCode(len = 6) {
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+function normalizePhone(phone = '') {
+  const digits = String(phone).replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+function formatPhoneDisplay(phone = '') {
+  const raw = String(phone).trim();
+  if (!raw) return '';
+  const digits = normalizePhone(raw);
+  if (digits.length === 10 && !raw.startsWith('+')) {
+    return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+  }
+  return raw;
+}
+
+function slugify(name = '') {
+  return String(name)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'store';
+}
+
+function isRewardExpired(expiry) {
+  if (!expiry) return false;
+  const end = expiry.includes('T')
+    ? new Date(expiry)
+    : new Date(`${expiry}T23:59:59`);
+  return !Number.isNaN(end.getTime()) && end.getTime() < Date.now();
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  });
+  res.end(JSON.stringify(data));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error('Invalid JSON payload'), { status: 400 });
+  }
+}
+
+function getSession(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!token) return null;
+  const row = db
+    .prepare(
+      `SELECT s.token, s.store_id AS storeId, s.role, s.email, s.expires_at AS expiresAt,
+              st.slug AS storeSlug
+       FROM sessions s
+       JOIN stores st ON st.id = s.store_id
+       WHERE s.token = ?`
+    )
+    .get(token);
+  if (!row) return null;
+  if (new Date(row.expiresAt).getTime() < Date.now()) {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  return row;
+}
+
+function requireStaff(req, slug, ownerOnly = false) {
+  const session = getSession(req);
+  if (!session || session.storeSlug !== slug) {
+    throw Object.assign(new Error('Staff authentication required.'), { status: 401 });
+  }
+  if (ownerOnly && session.role !== 'owner') {
+    throw Object.assign(
+      new Error('Owner login required for this action.'),
+      { status: 403 }
+    );
+  }
+  return session;
+}
+
+function getSuperAdminSession(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!token) return null;
+  const row = db
+    .prepare('SELECT token, email, expires_at AS expiresAt FROM superadmin_sessions WHERE token = ?')
+    .get(token);
+  if (!row) return null;
+  if (new Date(row.expiresAt).getTime() < Date.now()) {
+    db.prepare('DELETE FROM superadmin_sessions WHERE token = ?').run(token);
+    return null;
+  }
+  return row;
+}
+
+function requireSuperAdmin(req) {
+  const session = getSuperAdminSession(req);
+  if (!session) {
+    throw Object.assign(new Error('Super Admin authentication required.'), { status: 401 });
+  }
+  return session;
+}
+
+function assertStoreActive(store) {
+  if (store?.status === 'suspended') {
+    throw Object.assign(
+      new Error('This store is currently suspended. Contact platform support.'),
+      { status: 403 }
+    );
+  }
+}
+
+function applyStampsToDbCustomer(store, customer, stampCount, note, extraFields = {}) {
+  const maxSlots = store.total_slots || 15;
+  const prevCycle = customer.card_cycle || 1;
+  const prevCompleted = customer.cards_completed || 0;
+  const isAlreadyFull = customer.stamps >= maxSlots;
+
+  const nextCycle = isAlreadyFull ? prevCycle + 1 : prevCycle;
+  const nextCompleted = isAlreadyFull ? prevCompleted + 1 : prevCompleted;
+  const baseStamps = isAlreadyFull ? 0 : customer.stamps;
+  const nextStamps = Math.min(maxSlots, baseStamps + stampCount);
+  const added = isAlreadyFull ? nextStamps : nextStamps - customer.stamps;
+
+  const now = new Date().toISOString();
+  const historyId = `hist-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const finalNote = isAlreadyFull
+    ? `${note} · Completed Card #${prevCycle}, started Card #${nextCycle}`
+    : note;
+
+  const snapshot = {
+    customerId: customer.id,
+    customerName: customer.name,
+    countAdded: added,
+    prevStamps: customer.stamps,
+    prevVisits: customer.visits || 0,
+    prevTotalStampsEarned: customer.total_stamps_earned ?? customer.stamps,
+    prevCardCycle: prevCycle,
+    prevCardsCompleted: prevCompleted,
+    prevLastSelfScanAt: customer.last_self_scan_at || null,
+    historyEntryId: historyId,
+    createdAt: now,
+  };
+
+  db.prepare(
+    `UPDATE customers
+     SET stamps = ?,
+         visits = visits + 1,
+         total_stamps_earned = total_stamps_earned + ?,
+         card_cycle = ?,
+         cards_completed = ?,
+         last_self_scan_at = COALESCE(?, last_self_scan_at)
+     WHERE id = ?`
+  ).run(
+    nextStamps,
+    added,
+    nextCycle,
+    nextCompleted,
+    extraFields.lastSelfScanAt || null,
+    customer.id
+  );
+
+  db.prepare(
+    `INSERT INTO stamp_history (id, store_id, customer_id, date, type, count, note)
+     VALUES (?, ?, ?, ?, 'stamp', ?, ?)`
+  ).run(historyId, store.id, customer.id, now, added, finalNote);
+
+  db.prepare(
+    `INSERT OR REPLACE INTO last_stamp_actions (store_id, snapshot_json) VALUES (?, ?)`
+  ).run(store.id, JSON.stringify(snapshot));
+
+  return { nextStamps, nextCycle, rolledOver: isAlreadyFull, added };
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.json': 'application/json',
+  '.ico': 'image/x-icon',
+};
+
+function serveStatic(req, res, pathname) {
+  if (!existsSync(DIST_DIR)) {
+    res.writeHead(404);
+    res.end('Frontend build not found. Run npm run build or use Vite dev server.');
+    return;
+  }
+
+  let filePath = join(DIST_DIR, pathname === '/' ? 'index.html' : pathname);
+  if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+    filePath = join(DIST_DIR, 'index.html');
+  }
+
+  const ext = extname(filePath);
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+  });
+  res.end(readFileSync(filePath));
+}
+
+const server = createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    });
+    res.end();
+    return;
+  }
+
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+
+  if (!pathname.startsWith('/api/')) {
+    serveStatic(req, res, pathname);
+    return;
+  }
+
+  try {
+    // Health
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
+    }
+
+    // Auth: Signup (Create new store + owner account)
+    if (req.method === 'POST' && pathname === '/api/auth/signup') {
+      const body = await readBody(req);
+      const businessName = String(body.businessName || '').trim();
+      const ownerName = String(body.ownerName || '').trim() || 'Owner';
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const pin = String(body.pin || '1234').trim();
+      const plan = PLAN_LIMITS[body.plan] ? body.plan : 'growth';
+      const billingCycle = body.billingCycle === 'monthly' ? 'monthly' : 'yearly';
+      const address = String(body.address || '').trim();
+
+      if (!businessName || !email || password.length < 6) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Enter business name, valid email, and password (min 6 chars).',
+        });
+      }
+
+      const existingEmail = db
+        .prepare('SELECT id FROM stores WHERE owner_email = ?')
+        .get(email);
+      if (existingEmail) {
+        return sendJson(res, 409, {
+          ok: false,
+          message: 'An account with this email already exists. Please sign in.',
+        });
+      }
+
+      let baseSlug = slugify(businessName);
+      let slug = baseSlug;
+      let counter = 2;
+      while (getStoreBySlug(slug)) {
+        slug = `${baseSlug}-${counter}`;
+        counter += 1;
+      }
+
+      const storeId = slug;
+      const codePrefix =
+        slug.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6) || 'STORE';
+      const storeCode = `${codePrefix}-${Math.floor(100 + Math.random() * 899)}`;
+      const now = new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO stores (
+          id, slug, name, short_name, logo, address, store_code,
+          total_slots, amount_per_stamp, self_scan_cooldown_minutes,
+          staff_pin_hash, plan, billing_cycle, owner_email, owner_name,
+          owner_password_hash, links_json, menu_json, theme_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        storeId,
+        slug,
+        businessName,
+        businessName.slice(0, 18),
+        '/logo.svg',
+        address || 'Main Street',
+        storeCode,
+        Number(body.totalSlots) || 10,
+        Number(body.amountPerStamp ?? 200),
+        60,
+        hashSecret(pin),
+        plan,
+        billingCycle,
+        email,
+        ownerName,
+        hashSecret(password),
+        JSON.stringify(SEED_BUSINESS.links),
+        JSON.stringify(SEED_BUSINESS.menu.slice(0, 4)),
+        JSON.stringify(body.theme || SEED_BUSINESS.theme),
+        now
+      );
+
+      // Seed 2 starter rewards
+      const insertReward = db.prepare(
+        'INSERT INTO rewards (id, store_id, stamps_required, label, title, color, expiry) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insertReward.run(
+        `r-${Date.now()}-1`,
+        storeId,
+        5,
+        '15% OFF',
+        `Get 15% OFF on your 5th visit at ${businessName}`,
+        'brand',
+        '2027-12-31'
+      );
+      insertReward.run(
+        `r-${Date.now()}-2`,
+        storeId,
+        Number(body.totalSlots) || 10,
+        'FREE TREAT',
+        `Get a Free Treat on your ${Number(body.totalSlots) || 10}th visit`,
+        'amber',
+        '2027-12-31'
+      );
+
+      const token = createSessionToken();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+      db.prepare(
+        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(token, storeId, 'owner', email, expiresAt);
+
+      return sendJson(res, 201, {
+        ok: true,
+        token,
+        role: 'owner',
+        storeSlug: slug,
+        storeCode,
+        email,
+        state: getStoreState(slug),
+      });
+    }
+
+    // Auth: Owner login
+    if (req.method === 'POST' && pathname === '/api/auth/owner-login') {
+      const body = await readBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const storeSlug = body.storeSlug ? String(body.storeSlug).trim() : null;
+
+      const store = storeSlug
+        ? db
+            .prepare('SELECT * FROM stores WHERE slug = ? AND owner_email = ?')
+            .get(storeSlug, email)
+        : db.prepare('SELECT * FROM stores WHERE owner_email = ?').get(email);
+
+      if (!store || !verifySecret(password, store.owner_password_hash)) {
+        return sendJson(res, 401, {
+          ok: false,
+          message: 'Invalid owner email or password.',
+        });
+      }
+      assertStoreActive(store);
+
+      const token = createSessionToken();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+      db.prepare(
+        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(token, store.id, 'owner', store.owner_email, expiresAt);
+
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        role: 'owner',
+        storeSlug: store.slug,
+        businessName: store.name,
+        email: store.owner_email,
+      });
+    }
+
+    // Auth: Staff PIN login (Cashier role)
+    if (req.method === 'POST' && pathname === '/api/auth/pin-login') {
+      const body = await readBody(req);
+      const pin = String(body.pin || '').trim();
+      const storeSlug = body.storeSlug ? String(body.storeSlug).trim() : null;
+      const storeCode = body.storeCode
+        ? String(body.storeCode).trim().toUpperCase()
+        : null;
+
+      let store = null;
+      if (storeSlug) {
+        store = getStoreBySlug(storeSlug);
+      } else if (storeCode) {
+        store = db.prepare('SELECT * FROM stores WHERE store_code = ?').get(storeCode);
+      } else {
+        store = getStoreBySlug(SEED_BUSINESS.id);
+      }
+
+      if (!store || !verifySecret(pin, store.staff_pin_hash)) {
+        return sendJson(res, 401, {
+          ok: false,
+          message: 'Invalid Store Code or Staff PIN.',
+        });
+      }
+      assertStoreActive(store);
+
+      const token = createSessionToken();
+      const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      db.prepare(
+        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(token, store.id, 'cashier', null, expiresAt);
+
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        role: 'cashier',
+        storeSlug: store.slug,
+        businessName: store.name,
+      });
+    }
+
+    // Auth: Session check
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      const session = getSession(req);
+      if (!session) return sendJson(res, 401, { ok: false });
+      return sendJson(res, 200, {
+        ok: true,
+        role: session.role,
+        storeSlug: session.storeSlug,
+        email: session.email,
+      });
+    }
+
+    // Auth: Logout
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const auth = req.headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (token) {
+        db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // SUPER ADMIN ROUTES
+    if (req.method === 'POST' && pathname === '/api/superadmin/login') {
+      const body = await readBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (
+        email !== SUPERADMIN_CONFIG.email ||
+        password !== SUPERADMIN_CONFIG.password
+      ) {
+        return sendJson(res, 401, {
+          ok: false,
+          message: 'Invalid Super Admin email or password.',
+        });
+      }
+      const token = createSessionToken();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+      db.prepare(
+        'INSERT INTO superadmin_sessions (token, email, expires_at) VALUES (?, ?, ?)'
+      ).run(token, email, expiresAt);
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        role: 'superadmin',
+        email,
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/superadmin/me') {
+      const session = getSuperAdminSession(req);
+      if (!session) return sendJson(res, 401, { ok: false });
+      return sendJson(res, 200, { ok: true, role: 'superadmin', email: session.email });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/superadmin/logout') {
+      const auth = req.headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (token) {
+        db.prepare('DELETE FROM superadmin_sessions WHERE token = ?').run(token);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/superadmin/stores') {
+      requireSuperAdmin(req);
+      return sendJson(res, 200, { ok: true, ...getAllStoresOverview() });
+    }
+
+    const superImpersonateMatch = pathname.match(
+      /^\/api\/superadmin\/stores\/([^/]+)\/impersonate$/
+    );
+    if (req.method === 'POST' && superImpersonateMatch) {
+      requireSuperAdmin(req);
+      const targetSlug = decodeURIComponent(superImpersonateMatch[1]);
+      const targetStore = getStoreBySlug(targetSlug);
+      if (!targetStore) {
+        return sendJson(res, 404, { ok: false, message: 'Store not found.' });
+      }
+      const token = createSessionToken();
+      const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      db.prepare(
+        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
+      ).run(token, targetStore.id, 'owner', targetStore.owner_email, expiresAt);
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        role: 'owner',
+        storeSlug: targetStore.slug,
+        email: targetStore.owner_email,
+      });
+    }
+
+    const superStoreMatch = pathname.match(/^\/api\/superadmin\/stores\/([^/]+)$/);
+    if (superStoreMatch) {
+      requireSuperAdmin(req);
+      const targetSlug = decodeURIComponent(superStoreMatch[1]);
+      const targetStore = getStoreBySlug(targetSlug);
+      if (!targetStore) {
+        return sendJson(res, 404, { ok: false, message: 'Store not found.' });
+      }
+
+      if (req.method === 'PATCH') {
+        const body = await readBody(req);
+        const nextPlan = PLAN_LIMITS[body.plan] ? body.plan : targetStore.plan;
+        const nextBilling =
+          body.billingCycle === 'monthly' || body.billingCycle === 'yearly'
+            ? body.billingCycle
+            : targetStore.billing_cycle;
+        const nextStatus =
+          body.status === 'suspended' || body.status === 'active'
+            ? body.status
+            : targetStore.status || 'active';
+
+        db.prepare(
+          'UPDATE stores SET plan = ?, billing_cycle = ?, status = ? WHERE id = ?'
+        ).run(nextPlan, nextBilling, nextStatus, targetStore.id);
+
+        broadcastStoreUpdate(targetSlug, 'superadmin-update');
+        return sendJson(res, 200, { ok: true, ...getAllStoresOverview() });
+      }
+
+      if (req.method === 'DELETE') {
+        if (targetStore.slug === SEED_BUSINESS.id) {
+          return sendJson(res, 400, {
+            ok: false,
+            message: 'The primary Tea Post demo store cannot be deleted.',
+          });
+        }
+        db.prepare('DELETE FROM stores WHERE id = ?').run(targetStore.id);
+        return sendJson(res, 200, { ok: true, ...getAllStoresOverview() });
+      }
+    }
+
+    // Store-scoped endpoints: /api/stores/:slug/...
+    const storeMatch = pathname.match(/^\/api\/stores\/([^/]+)(\/.*)?$/);
+    if (!storeMatch) {
+      return sendJson(res, 404, { ok: false, message: 'Endpoint not found.' });
+    }
+
+    const slug = decodeURIComponent(storeMatch[1]);
+    const subPath = storeMatch[2] || '';
+    const store = getStoreBySlug(slug);
+    if (!store) {
+      return sendJson(res, 404, { ok: false, message: 'Store not found.' });
+    }
+
+    // SSE stream for real-time updates
+    if (req.method === 'GET' && subPath === '/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ slug })}\n\n`);
+
+      if (!sseClients.has(slug)) sseClients.set(slug, new Set());
+      sseClients.get(slug).add(res);
+
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 25000);
+
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        sseClients.get(slug)?.delete(res);
+      });
+      return;
+    }
+
+    // Get full store state
+    if (req.method === 'GET' && subPath === '/state') {
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    // Customer Sign-In / Join by Phone
+    if (req.method === 'POST' && subPath === '/customers/login') {
+      const body = await readBody(req);
+      const cleanPhone = normalizePhone(body.phone);
+      if (!cleanPhone || cleanPhone.length < 7) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Enter a valid phone number.',
+        });
+      }
+
+      const existing = db
+        .prepare('SELECT * FROM customers WHERE store_id = ? AND normalized_phone = ?')
+        .get(store.id, cleanPhone);
+
+      if (existing) {
+        const trimmedName = String(body.name || '').trim();
+        if (trimmedName && existing.name.startsWith('Guest ')) {
+          db.prepare('UPDATE customers SET name = ? WHERE id = ?').run(
+            trimmedName,
+            existing.id
+          );
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          isNew: false,
+          customerId: existing.id,
+          state: getStoreState(slug),
+        });
+      }
+
+      const limits = PLAN_LIMITS[store.plan] || PLAN_LIMITS.starter;
+      const countRow = db
+        .prepare('SELECT COUNT(*) AS total FROM customers WHERE store_id = ?')
+        .get(store.id);
+      if (countRow.total >= limits.maxCustomers) {
+        return sendJson(res, 403, {
+          ok: false,
+          message: `This store reached its ${limits.name} plan limit (${limits.maxCustomers} cards).`,
+        });
+      }
+
+      const id = `cust-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const now = new Date().toISOString();
+      const displayName =
+        String(body.name || '').trim() || `Member ${cleanPhone.slice(-4)}`;
+      db.prepare(
+        `INSERT INTO customers (
+          id, store_id, name, phone, normalized_phone, stamps, visits,
+          total_stamps_earned, card_cycle, cards_completed, last_self_scan_at, joined_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 1, 0, NULL, ?)`
+      ).run(id, store.id, displayName, formatPhoneDisplay(body.phone), cleanPhone, now);
+
+      broadcastStoreUpdate(slug, 'customer-joined');
+      return sendJson(res, 201, {
+        ok: true,
+        isNew: true,
+        customerId: id,
+        state: getStoreState(slug),
+      });
+    }
+
+    // Update customer profile
+    const custPatchMatch = subPath.match(/^\/customers\/([^/]+)$/);
+    if (req.method === 'PATCH' && custPatchMatch) {
+      const customerId = decodeURIComponent(custPatchMatch[1]);
+      const body = await readBody(req);
+      const cust = db
+        .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
+        .get(customerId, store.id);
+      if (!cust) return sendJson(res, 404, { ok: false, message: 'Customer not found.' });
+
+      const nextName = String(body.name || '').trim() || cust.name;
+      const nextPhone = String(body.phone || '').trim() || cust.phone;
+      const nextNorm = normalizePhone(nextPhone) || cust.normalized_phone;
+
+      db.prepare(
+        'UPDATE customers SET name = ?, phone = ?, normalized_phone = ? WHERE id = ?'
+      ).run(nextName, nextPhone, nextNorm, cust.id);
+
+      broadcastStoreUpdate(slug, 'customer-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    // Customer Check-in via Counter Token or Store QR
+    if (req.method === 'POST' && subPath === '/checkin') {
+      assertStoreActive(store);
+      const body = await readBody(req);
+      const customer = db
+        .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
+        .get(body.customerId, store.id);
+      if (!customer) {
+        return sendJson(res, 404, { ok: false, message: 'Customer not found.' });
+      }
+
+      const raw = String(body.code || '').trim().toUpperCase();
+      const clean = raw
+        .replace(/^STAMPCART-CHECKIN:/, '')
+        .replace(/^STAMPCART:/, '')
+        .trim();
+
+      const token = db
+        .prepare('SELECT * FROM counter_tokens WHERE code = ? AND store_id = ?')
+        .get(clean, store.id);
+
+      if (token) {
+        if (token.used) {
+          return sendJson(res, 400, {
+            ok: false,
+            message: 'This counter code was already used. Ask the cashier for a fresh one.',
+          });
+        }
+        if (new Date(token.expires_at).getTime() <= Date.now()) {
+          return sendJson(res, 400, {
+            ok: false,
+            message: 'This counter code expired. Ask the cashier for a fresh one.',
+          });
+        }
+
+        const now = new Date().toISOString();
+        db.prepare(
+          'UPDATE counter_tokens SET used = 1, used_at = ?, used_by_customer_id = ? WHERE code = ?'
+        ).run(now, customer.id, token.code);
+
+        const resStamp = applyStampsToDbCustomer(
+          store,
+          customer,
+          token.count,
+          `Verified counter code (${token.code})`
+        );
+
+        broadcastStoreUpdate(slug, 'stamp-added');
+        return sendJson(res, 200, {
+          ok: true,
+          added: token.count,
+          stamps: resStamp.nextStamps,
+          total: store.total_slots,
+          rolledOver: resStamp.rolledOver,
+          message: resStamp.rolledOver
+            ? `Previous card completed! Started new card at ${resStamp.nextStamps} of ${store.total_slots} stamps.`
+            : `+${token.count} stamp${token.count > 1 ? 's' : ''} added! Now ${resStamp.nextStamps} of ${store.total_slots}.`,
+          state: getStoreState(slug),
+        });
+      }
+
+      if (clean.startsWith('CHK-')) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Counter code not recognized or expired. Ask the cashier for a new code.',
+        });
+      }
+
+      const expected = store.store_code.toUpperCase();
+      const shortMatch = store.short_name.toUpperCase();
+      if (clean !== expected && clean !== shortMatch && !clean.includes(expected)) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `Code "${clean}" didn't match this store.`,
+        });
+      }
+
+      const cooldownMins = Number(store.self_scan_cooldown_minutes ?? 60);
+      if (cooldownMins > 0 && customer.last_self_scan_at) {
+        const elapsedMs = Date.now() - new Date(customer.last_self_scan_at).getTime();
+        const cooldownMs = cooldownMins * 60 * 1000;
+        if (elapsedMs < cooldownMs) {
+          const waitMins = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 60000));
+          return sendJson(res, 429, {
+            ok: false,
+            cooldown: true,
+            message: `Self check-in cooldown active (${waitMins}m left). Show your Member Pass QR to the cashier for instant stamping!`,
+          });
+        }
+      }
+
+      const resStamp = applyStampsToDbCustomer(
+        store,
+        customer,
+        1,
+        `Store QR check-in (${clean})`,
+        { lastSelfScanAt: new Date().toISOString() }
+      );
+
+      broadcastStoreUpdate(slug, 'stamp-added');
+      return sendJson(res, 200, {
+        ok: true,
+        added: 1,
+        stamps: resStamp.nextStamps,
+        total: store.total_slots,
+        rolledOver: resStamp.rolledOver,
+        message: resStamp.rolledOver
+          ? `Card completed! Started new card at 1 of ${store.total_slots} stamps.`
+          : `Stamp added! ${resStamp.nextStamps} of ${store.total_slots} stamps.`,
+        state: getStoreState(slug),
+      });
+    }
+
+    // Start next card cycle
+    if (req.method === 'POST' && subPath === '/cards/new') {
+      const body = await readBody(req);
+      const cust = db
+        .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
+        .get(body.customerId, store.id);
+      if (!cust) return sendJson(res, 404, { ok: false, message: 'Customer not found.' });
+
+      const nextCycle = (cust.card_cycle || 1) + 1;
+      const now = new Date().toISOString();
+
+      db.prepare(
+        'UPDATE customers SET stamps = 0, card_cycle = ?, cards_completed = cards_completed + 1 WHERE id = ?'
+      ).run(nextCycle, cust.id);
+
+      db.prepare(
+        `INSERT INTO stamp_history (id, store_id, customer_id, date, type, count, note)
+         VALUES (?, ?, ?, ?, 'card_reset', 0, ?)`
+      ).run(
+        `hist-${Date.now()}`,
+        store.id,
+        cust.id,
+        now,
+        `Completed Card #${cust.card_cycle || 1} — Started Card #${nextCycle}`
+      );
+
+      broadcastStoreUpdate(slug, 'new-card');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    // Redeem reward
+    if (req.method === 'POST' && subPath === '/redemptions') {
+      assertStoreActive(store);
+      const body = await readBody(req);
+      const customer = db
+        .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
+        .get(body.customerId, store.id);
+      const reward = db
+        .prepare('SELECT * FROM rewards WHERE id = ? AND store_id = ?')
+        .get(body.rewardId, store.id);
+
+      if (!customer || !reward) {
+        return sendJson(res, 404, { ok: false, message: 'Customer or reward not found.' });
+      }
+      if (isRewardExpired(reward.expiry) || customer.stamps < reward.stamps_required) {
+        return sendJson(res, 400, { ok: false, message: 'Reward is not eligible yet.' });
+      }
+
+      const cycle = customer.card_cycle || 1;
+      const existing = db
+        .prepare(
+          'SELECT * FROM redemptions WHERE store_id = ? AND customer_id = ? AND reward_id = ? AND card_cycle = ?'
+        )
+        .get(store.id, customer.id, reward.id, cycle);
+
+      if (existing) {
+        return sendJson(res, 200, {
+          ok: true,
+          redemption: {
+            ...existing,
+            rewardId: existing.reward_id,
+            rewardLabel: existing.reward_label,
+            rewardTitle: existing.reward_title,
+            customerId: existing.customer_id,
+            customerName: existing.customer_name,
+            customerPhone: existing.customer_phone,
+            cardCycle: existing.card_cycle,
+            redeemedAt: existing.redeemed_at,
+            verified: Boolean(existing.verified),
+            verifiedAt: existing.verified_at,
+          },
+          state: getStoreState(slug),
+        });
+      }
+
+      const candidate = String(body.code || '').trim().toUpperCase();
+      const collision = candidate
+        ? db.prepare('SELECT id FROM redemptions WHERE code = ?').get(candidate)
+        : null;
+      const code = candidate && !collision ? candidate : randomCode(6);
+      const now = new Date().toISOString();
+      const id = `red-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+      db.prepare(
+        `INSERT INTO redemptions (
+          id, store_id, customer_id, reward_id, code, reward_label, reward_title,
+          customer_name, customer_phone, card_cycle, redeemed_at, verified, verified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`
+      ).run(
+        id,
+        store.id,
+        customer.id,
+        reward.id,
+        code,
+        reward.label,
+        reward.title,
+        customer.name,
+        customer.phone,
+        cycle,
+        now
+      );
+
+      db.prepare(
+        `INSERT INTO stamp_history (id, store_id, customer_id, date, type, count, note)
+         VALUES (?, ?, ?, ?, 'redeem', 0, ?)`
+      ).run(
+        `hist-${Date.now() + 1}`,
+        store.id,
+        customer.id,
+        now,
+        `Redeemed ${reward.label} (Code: ${code})`
+      );
+
+      broadcastStoreUpdate(slug, 'reward-redeemed');
+      return sendJson(res, 201, {
+        ok: true,
+        redemption: {
+          id,
+          code,
+          rewardId: reward.id,
+          rewardLabel: reward.label,
+          rewardTitle: reward.title,
+          customerId: customer.id,
+          customerName: customer.name,
+          customerPhone: customer.phone,
+          cardCycle: cycle,
+          redeemedAt: now,
+          verified: false,
+          verifiedAt: null,
+        },
+        state: getStoreState(slug),
+      });
+    }
+
+    // STAFF ROUTES (Cashier or Owner)
+    if (req.method === 'POST' && subPath === '/stamps') {
+      assertStoreActive(store);
+      requireStaff(req, slug, false);
+      const body = await readBody(req);
+      const cleanPhone = normalizePhone(body.phone);
+      if (!cleanPhone || cleanPhone.length < 7) {
+        return sendJson(res, 400, { ok: false, message: 'Valid phone required.' });
+      }
+
+      const stampCount = Math.max(1, Number(body.count || 1));
+      const billAmount = Number(body.billAmount || 0);
+      const noteParts = [`Counter stamp (+${stampCount})`];
+      if (billAmount > 0) noteParts.push(`Bill ₹${billAmount.toLocaleString('en-IN')}`);
+      const note = noteParts.join(' · ');
+
+      const existing = db
+        .prepare('SELECT * FROM customers WHERE store_id = ? AND normalized_phone = ?')
+        .get(store.id, cleanPhone);
+
+      if (existing) {
+        applyStampsToDbCustomer(store, existing, stampCount, note);
+        broadcastStoreUpdate(slug, 'stamp-added');
+        return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+      }
+
+      const limits = PLAN_LIMITS[store.plan] || PLAN_LIMITS.starter;
+      const countRow = db
+        .prepare('SELECT COUNT(*) AS total FROM customers WHERE store_id = ?')
+        .get(store.id);
+      if (countRow.total >= limits.maxCustomers) {
+        return sendJson(res, 403, {
+          ok: false,
+          message: `Starter plan cap reached (${limits.maxCustomers} customers). Upgrade to Growth for unlimited members.`,
+        });
+      }
+
+      const id = `cust-${Date.now()}`;
+      const now = new Date().toISOString();
+      const initialStamps = Math.min(store.total_slots || 15, stampCount);
+      const name = String(body.name || '').trim() || `Guest ${cleanPhone.slice(-4)}`;
+      const historyId = `hist-${Date.now()}`;
+
+      db.prepare(
+        `INSERT INTO customers (
+          id, store_id, name, phone, normalized_phone, stamps, visits,
+          total_stamps_earned, card_cycle, cards_completed, last_self_scan_at, joined_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 1, 0, NULL, ?)`
+      ).run(
+        id,
+        store.id,
+        name,
+        formatPhoneDisplay(body.phone),
+        cleanPhone,
+        initialStamps,
+        initialStamps,
+        now
+      );
+
+      db.prepare(
+        `INSERT INTO stamp_history (id, store_id, customer_id, date, type, count, note)
+         VALUES (?, ?, ?, ?, 'stamp', ?, ?)`
+      ).run(historyId, store.id, id, now, initialStamps, note);
+
+      db.prepare(
+        'INSERT OR REPLACE INTO last_stamp_actions (store_id, snapshot_json) VALUES (?, ?)'
+      ).run(
+        store.id,
+        JSON.stringify({
+          customerId: id,
+          customerName: name,
+          countAdded: initialStamps,
+          prevStamps: 0,
+          prevVisits: 0,
+          prevTotalStampsEarned: 0,
+          prevCardCycle: 1,
+          prevCardsCompleted: 0,
+          prevLastSelfScanAt: null,
+          historyEntryId: historyId,
+          createdNewCustomer: true,
+          createdAt: now,
+        })
+      );
+
+      broadcastStoreUpdate(slug, 'stamp-added');
+      return sendJson(res, 201, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'POST' && subPath === '/stamps/undo') {
+      requireStaff(req, slug, false);
+      const body = await readBody(req);
+      const lastRow = db
+        .prepare('SELECT snapshot_json FROM last_stamp_actions WHERE store_id = ?')
+        .get(store.id);
+      const snap = lastRow ? JSON.parse(lastRow.snapshot_json) : null;
+
+      if (snap && (!body.customerId || snap.customerId === body.customerId)) {
+        if (snap.createdNewCustomer) {
+          db.prepare('DELETE FROM customers WHERE id = ? AND store_id = ?').run(
+            snap.customerId,
+            store.id
+          );
+        } else {
+          db.prepare(
+            `UPDATE customers
+             SET stamps = ?, visits = ?, total_stamps_earned = ?,
+                 card_cycle = ?, cards_completed = ?, last_self_scan_at = ?
+             WHERE id = ? AND store_id = ?`
+          ).run(
+            snap.prevStamps,
+            snap.prevVisits,
+            snap.prevTotalStampsEarned,
+            snap.prevCardCycle,
+            snap.prevCardsCompleted,
+            snap.prevLastSelfScanAt || null,
+            snap.customerId,
+            store.id
+          );
+          db.prepare('DELETE FROM stamp_history WHERE id = ?').run(snap.historyEntryId);
+        }
+        db.prepare('DELETE FROM last_stamp_actions WHERE store_id = ?').run(store.id);
+        broadcastStoreUpdate(slug, 'stamp-undone');
+        return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+      }
+
+      if (body.customerId) {
+        const cust = db
+          .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
+          .get(body.customerId, store.id);
+        if (cust && cust.stamps > 0) {
+          db.prepare(
+            'UPDATE customers SET stamps = MAX(0, stamps - 1), total_stamps_earned = MAX(0, total_stamps_earned - 1) WHERE id = ?'
+          ).run(cust.id);
+          db.prepare(
+            `INSERT INTO stamp_history (id, store_id, customer_id, date, type, count, note)
+             VALUES (?, ?, ?, ?, 'adjust', -1, 'Cashier adjustment (-1 stamp)')`
+          ).run(`hist-${Date.now()}`, store.id, cust.id, new Date().toISOString());
+        }
+      }
+
+      broadcastStoreUpdate(slug, 'stamp-undone');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'POST' && subPath === '/counter-tokens') {
+      requireStaff(req, slug, false);
+      const body = await readBody(req);
+      const count = Math.max(1, Number(body.count || 1));
+      const ttlMs = (Number(body.ttlMinutes) || 5) * 60 * 1000;
+      const code = `CHK-${randomCode(4)}`;
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + ttlMs);
+
+      db.prepare(
+        `INSERT OR REPLACE INTO counter_tokens (code, store_id, count, created_at, expires_at, used)
+         VALUES (?, ?, ?, ?, ?, 0)`
+      ).run(code, store.id, count, now.toISOString(), expiresAt.toISOString());
+
+      broadcastStoreUpdate(slug, 'counter-token');
+      return sendJson(res, 201, { ok: true, code, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'POST' && subPath === '/redemptions/verify') {
+      requireStaff(req, slug, false);
+      const body = await readBody(req);
+      const raw = String(body.code || '').trim().toUpperCase();
+      const normalized = raw.replace(/^STAMPCART-REDEEM:/, '').trim();
+
+      const match = db
+        .prepare('SELECT * FROM redemptions WHERE store_id = ? AND code = ?')
+        .get(store.id, normalized);
+
+      if (!match) {
+        return sendJson(res, 404, {
+          ok: false,
+          message: 'Code not found. Ask customer to check their reward screen.',
+        });
+      }
+      if (match.verified) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: `Code ${normalized} was already verified.`,
+        });
+      }
+
+      const now = new Date().toISOString();
+      db.prepare('UPDATE redemptions SET verified = 1, verified_at = ? WHERE id = ?').run(
+        now,
+        match.id
+      );
+
+      broadcastStoreUpdate(slug, 'redemption-verified');
+      return sendJson(res, 200, {
+        ok: true,
+        message: `Verified ${match.reward_label} for ${match.customer_name}!`,
+        state: getStoreState(slug),
+      });
+    }
+
+    // OWNER-ONLY ROUTES
+    if (req.method === 'POST' && subPath === '/rewards') {
+      requireStaff(req, slug, true);
+      const body = await readBody(req);
+
+      const limits = PLAN_LIMITS[store.plan] || PLAN_LIMITS.starter;
+      const rewardCount = db
+        .prepare('SELECT COUNT(*) AS total FROM rewards WHERE store_id = ?')
+        .get(store.id).total;
+      if (rewardCount >= limits.maxRewards) {
+        return sendJson(res, 403, {
+          ok: false,
+          message: `${limits.name} plan allows up to ${limits.maxRewards} rewards. Upgrade to Growth for unlimited milestones.`,
+        });
+      }
+
+      const id = `r-${Date.now()}`;
+      db.prepare(
+        'INSERT INTO rewards (id, store_id, stamps_required, label, title, color, expiry) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        id,
+        store.id,
+        Math.max(1, Number(body.stampsRequired || 5)),
+        String(body.label || '15% OFF').trim(),
+        String(body.title || 'Special Loyalty Reward').trim(),
+        body.color === 'amber' ? 'amber' : 'brand',
+        body.expiry || '2026-12-31'
+      );
+
+      broadcastStoreUpdate(slug, 'rewards-updated');
+      return sendJson(res, 201, { ok: true, state: getStoreState(slug) });
+    }
+
+    const rewardPatchMatch = subPath.match(/^\/rewards\/([^/]+)$/);
+    if (req.method === 'PATCH' && rewardPatchMatch) {
+      requireStaff(req, slug, true);
+      const rewardId = decodeURIComponent(rewardPatchMatch[1]);
+      const body = await readBody(req);
+      const existing = db
+        .prepare('SELECT * FROM rewards WHERE id = ? AND store_id = ?')
+        .get(rewardId, store.id);
+      if (!existing) return sendJson(res, 404, { ok: false, message: 'Reward not found.' });
+
+      db.prepare(
+        'UPDATE rewards SET stamps_required = ?, label = ?, title = ?, color = ?, expiry = ? WHERE id = ?'
+      ).run(
+        body.stampsRequired !== undefined
+          ? Math.max(1, Number(body.stampsRequired))
+          : existing.stamps_required,
+        body.label !== undefined ? String(body.label).trim() : existing.label,
+        body.title !== undefined ? String(body.title).trim() : existing.title,
+        body.color !== undefined ? body.color : existing.color,
+        body.expiry !== undefined ? body.expiry : existing.expiry,
+        rewardId
+      );
+
+      broadcastStoreUpdate(slug, 'rewards-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'DELETE' && rewardPatchMatch) {
+      requireStaff(req, slug, true);
+      const rewardId = decodeURIComponent(rewardPatchMatch[1]);
+      db.prepare('DELETE FROM rewards WHERE id = ? AND store_id = ?').run(rewardId, store.id);
+      broadcastStoreUpdate(slug, 'rewards-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'PATCH' && subPath === '/settings') {
+      requireStaff(req, slug, true);
+      const body = await readBody(req);
+      const nextSlots =
+        body.totalSlots !== undefined
+          ? Math.min(30, Math.max(4, Number(body.totalSlots) || 15))
+          : store.total_slots;
+      const nextPinHash =
+        body.pin && String(body.pin).trim().length >= 4
+          ? hashSecret(String(body.pin).trim())
+          : store.staff_pin_hash;
+
+      const nextThemeJson =
+        body.theme && typeof body.theme === 'object'
+          ? JSON.stringify(body.theme)
+          : store.theme_json || JSON.stringify(SEED_BUSINESS.theme);
+
+      db.prepare(
+        `UPDATE stores
+         SET name = ?, short_name = ?, address = ?, store_code = ?,
+             total_slots = ?, amount_per_stamp = ?, self_scan_cooldown_minutes = ?,
+             staff_pin_hash = ?, theme_json = ?
+         WHERE id = ?`
+      ).run(
+        body.name?.trim() || store.name,
+        body.shortName?.trim() || store.short_name,
+        body.address !== undefined ? String(body.address).trim() : store.address,
+        body.storeCode?.trim().toUpperCase() || store.store_code,
+        nextSlots,
+        body.amountPerStamp !== undefined
+          ? Math.max(0, Number(body.amountPerStamp) || 0)
+          : store.amount_per_stamp,
+        body.selfScanCooldownMinutes !== undefined
+          ? Math.max(0, Number(body.selfScanCooldownMinutes) || 0)
+          : store.self_scan_cooldown_minutes,
+        nextPinHash,
+        nextThemeJson,
+        store.id
+      );
+
+      broadcastStoreUpdate(slug, 'settings-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'POST' && subPath === '/menu') {
+      requireStaff(req, slug, true);
+      const body = await readBody(req);
+      if (!body.name?.trim()) {
+        return sendJson(res, 400, { ok: false, message: 'Menu item name required.' });
+      }
+      const menu = JSON.parse(store.menu_json);
+      const item = {
+        id: `m-${Date.now()}`,
+        name: body.name.trim(),
+        price: Math.max(0, Number(body.price) || 0),
+        category: body.category?.trim() || 'Coffee',
+        veg: body.veg !== false,
+        description: body.description?.trim() || '',
+      };
+      db.prepare('UPDATE stores SET menu_json = ? WHERE id = ?').run(
+        JSON.stringify([item, ...menu]),
+        store.id
+      );
+      broadcastStoreUpdate(slug, 'menu-updated');
+      return sendJson(res, 201, { ok: true, state: getStoreState(slug) });
+    }
+
+    const menuDeleteMatch = subPath.match(/^\/menu\/([^/]+)$/);
+    if (req.method === 'DELETE' && menuDeleteMatch) {
+      requireStaff(req, slug, true);
+      const itemId = decodeURIComponent(menuDeleteMatch[1]);
+      const menu = JSON.parse(store.menu_json).filter((m) => m.id !== itemId);
+      db.prepare('UPDATE stores SET menu_json = ? WHERE id = ?').run(
+        JSON.stringify(menu),
+        store.id
+      );
+      broadcastStoreUpdate(slug, 'menu-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'POST' && subPath === '/plan') {
+      requireStaff(req, slug, true);
+      const body = await readBody(req);
+      const nextPlan = PLAN_LIMITS[body.plan] ? body.plan : store.plan;
+      const nextCycle =
+        body.billingCycle === 'monthly' || body.billingCycle === 'yearly'
+          ? body.billingCycle
+          : store.billing_cycle;
+      db.prepare('UPDATE stores SET plan = ?, billing_cycle = ? WHERE id = ?').run(
+        nextPlan,
+        nextCycle,
+        store.id
+      );
+      broadcastStoreUpdate(slug, 'plan-updated');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    if (req.method === 'GET' && subPath === '/export.csv') {
+      requireStaff(req, slug, true);
+      const limits = PLAN_LIMITS[store.plan] || PLAN_LIMITS.starter;
+      if (!limits.allowCsvExport) {
+        return sendJson(res, 403, {
+          ok: false,
+          message: 'CSV export requires the Growth or Pro plan.',
+        });
+      }
+      const rows = db
+        .prepare(
+          'SELECT name, phone, stamps, visits, total_stamps_earned, card_cycle, cards_completed, joined_at FROM customers WHERE store_id = ? ORDER BY joined_at DESC'
+        )
+        .all(store.id);
+      const header = 'Name,Phone,CurrentStamps,Visits,TotalStampsEarned,CardCycle,CardsCompleted,JoinedAt';
+      const lines = rows.map((r) =>
+        [
+          `"${String(r.name).replace(/"/g, '""')}"`,
+          `"${String(r.phone).replace(/"/g, '""')}"`,
+          r.stamps,
+          r.visits,
+          r.total_stamps_earned,
+          r.card_cycle,
+          r.cards_completed,
+          r.joined_at,
+        ].join(',')
+      );
+      const csv = [header, ...lines].join('\n');
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${store.slug}-customers.csv"`,
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(csv);
+      return;
+    }
+
+    if (req.method === 'POST' && subPath === '/reset') {
+      requireStaff(req, slug, true);
+      resetDemoStore(store.id);
+      broadcastStoreUpdate(slug, 'reset');
+      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+    }
+
+    return sendJson(res, 404, { ok: false, message: 'Route not found.' });
+  } catch (err) {
+    return sendJson(res, err.status || 500, {
+      ok: false,
+      message: err.message || 'Internal server error',
+    });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`PerkCard API & Server listening on http://localhost:${PORT}`);
+});
