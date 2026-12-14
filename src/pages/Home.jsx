@@ -1,14 +1,18 @@
-import { ArrowRight, Coffee, Gift, QrCode, ScanLine, Sparkles, UserCheck } from 'lucide-react';
+import { ArrowRight, Coffee, Gift, ScanLine, Sparkles, UserCheck, Wallet } from 'lucide-react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
+import { WalletModal } from '../components/layout/WalletModal';
 import { RewardCard } from '../components/rewards/RewardCard';
 import { Button } from '../components/ui/Button';
 import { useLoyalty } from '../hooks/useLoyalty';
 import { formatTimestamp, isRewardExpired } from '../utils/dates';
 
 export default function Home({ onNavigate }) {
-  const { business, customer, rewards, redemptions, storeSlug } = useLoyalty();
+  const { business, customer, rewards, redemptions, walletCards, storeSlug } =
+    useLoyalty();
   const navigate = useNavigate();
+  const [walletOpen, setWalletOpen] = useState(false);
   const basePath =
     storeSlug && storeSlug !== 'teapost'
       ? `/s/${encodeURIComponent(storeSlug)}`
@@ -127,11 +131,11 @@ export default function Home({ onNavigate }) {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => goTo('scan', '/app/scan?tab=pass')}
+              onClick={() => setWalletOpen(true)}
               className="w-full"
             >
-              <QrCode className="h-3.5 w-3.5" />
-              My Pass QR
+              <Wallet className="h-3.5 w-3.5" />
+              My Cards ({Math.max(1, walletCards.length)})
             </Button>
           </div>
           <Button
@@ -141,7 +145,7 @@ export default function Home({ onNavigate }) {
             className="mt-2 w-full"
           >
             <ScanLine className="h-3.5 w-3.5" />
-            Scan Counter QR / Enter Code
+            Scan Store QR / Enter Code
           </Button>
         </section>
 
@@ -215,6 +219,15 @@ export default function Home({ onNavigate }) {
           </div>
         </section>
       </div>
+
+      <WalletModal
+        open={walletOpen}
+        onClose={() => setWalletOpen(false)}
+        walletCards={walletCards}
+        currentSlug={storeSlug}
+        currentBusiness={business}
+        currentCustomer={customer}
+      />
     </div>
   );
 }

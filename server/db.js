@@ -377,3 +377,58 @@ export function getAllStoresOverview() {
     stores: rows,
   };
 }
+
+export function getCustomerWallet(rawPhone = '') {
+  const cleanPhone = normalizePhoneDigits(rawPhone);
+  if (!cleanPhone || cleanPhone.length < 7) return [];
+
+  const rows = db
+    .prepare(
+      `SELECT
+         c.id AS customerId,
+         c.name AS customerName,
+         c.phone AS customerPhone,
+         c.stamps,
+         c.visits,
+         c.total_stamps_earned AS totalStampsEarned,
+         c.card_cycle AS cardCycle,
+         c.cards_completed AS cardsCompleted,
+         c.joined_at AS joinedAt,
+         s.slug AS storeSlug,
+         s.name AS storeName,
+         s.short_name AS storeShortName,
+         s.address AS storeAddress,
+         s.store_code AS storeCode,
+         s.total_slots AS totalSlots,
+         s.theme_json AS themeJson
+       FROM customers c
+       JOIN stores s ON s.id = c.store_id
+       WHERE c.normalized_phone = ? AND s.status = 'active'
+       ORDER BY c.stamps DESC, c.joined_at DESC`
+    )
+    .all(cleanPhone);
+
+  const rewardCountStmt = db.prepare(
+    'SELECT COUNT(*) AS unlocked FROM rewards WHERE store_id = ? AND stamps_required <= ?'
+  );
+
+  return rows.map((r) => ({
+    customerId: r.customerId,
+    customerName: r.customerName,
+    customerPhone: r.customerPhone,
+    stamps: r.stamps,
+    visits: r.visits,
+    totalStampsEarned: r.totalStampsEarned,
+    cardCycle: r.cardCycle || 1,
+    cardsCompleted: r.cardsCompleted || 0,
+    joinedAt: r.joinedAt,
+    storeSlug: r.storeSlug,
+    storeName: r.storeName,
+    storeShortName: r.storeShortName,
+    storeAddress: r.storeAddress,
+    storeCode: r.storeCode,
+    totalSlots: r.totalSlots,
+    theme: r.themeJson ? JSON.parse(r.themeJson) : SEED_BUSINESS.theme,
+    unlockedRewards: rewardCountStmt.get(r.storeSlug, r.stamps)?.unlocked || 0,
+  }));
+}

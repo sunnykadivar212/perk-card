@@ -4,6 +4,7 @@ export const STORAGE_KEY = 'stampcart_state_v1';
 export const AUTH_STORAGE_KEY = 'stampcart_auth_v1';
 export const SUPERADMIN_STORAGE_KEY = 'stampcart_superadmin_v1';
 const CUSTOMER_SESSION_PREFIX = 'stampcart_cust_';
+const MEMBER_IDENTITY_KEY = 'stampcart_member_v1';
 
 // In-memory fallback when localStorage is unavailable or blocked
 let memoryStore = null;
@@ -116,6 +117,31 @@ export function saveCustomerId(slug = 'teapost', customerId) {
   }
 }
 
+export function getMemberIdentity() {
+  try {
+    const raw = window.localStorage.getItem(MEMBER_IDENTITY_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMemberIdentity(identity) {
+  try {
+    if (identity?.phone) {
+      window.localStorage.setItem(
+        MEMBER_IDENTITY_KEY,
+        JSON.stringify({
+          phone: identity.phone,
+          name: identity.name || '',
+        })
+      );
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
+
 export function getAuthSession() {
   try {
     const raw = window.sessionStorage.getItem(AUTH_STORAGE_KEY);
@@ -212,6 +238,11 @@ export const api = {
   async getLoyaltyState(slug = 'teapost') {
     const res = await request(`/api/stores/${encodeURIComponent(slug)}/state`);
     return res.state;
+  },
+
+  async getCustomerWallet(phone) {
+    const res = await request(`/api/wallet?phone=${encodeURIComponent(phone || '')}`);
+    return res.cards || [];
   },
 
   async signupStore(payload) {

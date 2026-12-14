@@ -8,10 +8,12 @@ import {
   Stamp,
   Trophy,
   User,
+  Wallet,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
+import { WalletModal } from '../components/layout/WalletModal';
 import { Button } from '../components/ui/Button';
 import { useLoyalty } from '../hooks/useLoyalty';
 
@@ -80,12 +82,14 @@ export default function Profile({ onToast }) {
   const {
     business,
     customer,
+    walletCards,
     storeSlug,
     updateProfile,
     loginOrRegisterCustomer,
     resetDemo,
     isOwner,
   } = useLoyalty();
+  const [walletOpen, setWalletOpen] = useState(false);
   const basePath =
     storeSlug && storeSlug !== 'teapost'
       ? `/s/${encodeURIComponent(storeSlug)}`
@@ -131,6 +135,16 @@ export default function Profile({ onToast }) {
       />
 
       <div className="flex-1 space-y-4 px-4 py-4">
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => setWalletOpen(true)}
+          className="w-full"
+        >
+          <Wallet className="h-4 w-4" />
+          My Loyalty Cards ({Math.max(1, walletCards.length)})
+        </Button>
+
         {/* Stats summary */}
         <div className="grid grid-cols-3 gap-2.5">
           <div className="rounded-2xl border border-line bg-card p-3 text-center shadow-sm">
@@ -263,6 +277,15 @@ export default function Profile({ onToast }) {
           </p>
         </div>
       </div>
+
+      <WalletModal
+        open={walletOpen}
+        onClose={() => setWalletOpen(false)}
+        walletCards={walletCards}
+        currentSlug={storeSlug}
+        currentBusiness={business}
+        currentCustomer={customer}
+      />
     </div>
   );
 }

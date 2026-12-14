@@ -283,6 +283,7 @@ export default function Signup() {
                     onChange={(e) => setTotalSlots(Number(e.target.value))}
                     className="min-h-[44px] w-full rounded-xl border border-line bg-surface px-2.5 text-sm text-ink"
                   >
+                    <option value={5}>5 (5 Visits → Free Item)</option>
                     <option value={6}>6 (Restaurant)</option>
                     <option value={10}>10 (Café)</option>
                     <option value={15}>15 (High Freq)</option>

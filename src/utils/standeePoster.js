@@ -32,7 +32,12 @@ function getActiveMilestones(rewards = []) {
  * Render and download a print-ready 1080x1520 PNG standee poster containing
  * store branding, scan instructions, store code, stamp rules, and reward milestones.
  */
-export function downloadStandeePng({ sourceCanvas, business, rewards = [] }) {
+export function downloadStandeePng({
+  sourceCanvas,
+  business,
+  rewards = [],
+  focusReward = null,
+}) {
   if (!sourceCanvas) return false;
 
   const width = 1080;
@@ -49,7 +54,7 @@ export function downloadStandeePng({ sourceCanvas, business, rewards = [] }) {
   const storeCode = business?.storeCode || 'TEAPOST-101';
   const totalSlots = business?.totalSlots || 15;
   const amountPerStamp = Number(business?.amountPerStamp || 0);
-  const activeRewards = getActiveMilestones(rewards);
+  const activeRewards = focusReward ? [focusReward] : getActiveMilestones(rewards);
 
   // Background
   ctx.fillStyle = tokens.bg;
@@ -99,12 +104,18 @@ export function downloadStandeePng({ sourceCanvas, business, rewards = [] }) {
   // Hero headline
   ctx.fillStyle = tokens.ink;
   ctx.font = '700 40px Poppins, Inter, system-ui, sans-serif';
-  ctx.fillText('Scan to Collect Stamps & Earn Rewards', width / 2, 412);
+  ctx.fillText(
+    focusReward
+      ? `Visit ${focusReward.stampsRequired} Times → ${focusReward.label}`
+      : 'Scan to Collect Stamps & Earn Rewards',
+    width / 2,
+    412
+  );
 
   ctx.fillStyle = tokens.muted;
   ctx.font = '500 24px Inter, system-ui, sans-serif';
   ctx.fillText(
-    'Point your phone camera below — no app download needed',
+    focusReward?.title || 'Point your phone camera below — no app download needed',
     width / 2,
     460
   );
@@ -195,7 +206,10 @@ export function downloadStandeePng({ sourceCanvas, business, rewards = [] }) {
 
   const link = document.createElement('a');
   link.href = canvas.toDataURL('image/png');
-  link.download = `${business?.slug || business?.id || 'store'}-standee-poster.png`;
+  const slug = business?.slug || business?.id || 'store';
+  link.download = focusReward
+    ? `${slug}-${focusReward.stampsRequired}stamps-qr.png`
+    : `${slug}-standee-poster.png`;
   link.click();
   return true;
 }
@@ -203,7 +217,12 @@ export function downloadStandeePng({ sourceCanvas, business, rewards = [] }) {
 /**
  * Open a print-ready poster window so the owner can Save as PDF or print directly.
  */
-export function printStandeePdf({ sourceCanvas, business, rewards = [] }) {
+export function printStandeePdf({
+  sourceCanvas,
+  business,
+  rewards = [],
+  focusReward = null,
+}) {
   if (!sourceCanvas || typeof window === 'undefined') return false;
 
   const qrDataUrl = sourceCanvas.toDataURL('image/png');
@@ -213,7 +232,13 @@ export function printStandeePdf({ sourceCanvas, business, rewards = [] }) {
   const storeCode = escapeHtml(business?.storeCode || 'TEAPOST-101');
   const totalSlots = Number(business?.totalSlots || 15);
   const amountPerStamp = Number(business?.amountPerStamp || 0);
-  const activeRewards = getActiveMilestones(rewards);
+  const activeRewards = focusReward ? [focusReward] : getActiveMilestones(rewards);
+  const headlineText = focusReward
+    ? `Visit ${focusReward.stampsRequired} Times &rarr; ${escapeHtml(focusReward.label)}`
+    : 'Scan to Collect Stamps &amp; Earn Rewards';
+  const subText = focusReward?.title
+    ? escapeHtml(focusReward.title)
+    : 'Point your phone camera below — no app download required';
 
   const rewardsHtml = activeRewards
     .map(
@@ -316,8 +341,8 @@ export function printStandeePdf({ sourceCanvas, business, rewards = [] }) {
       ${address ? `<p class="addr">${address}</p>` : ''}
     </div>
     <div class="body">
-      <p class="headline">Scan to Collect Stamps &amp; Earn Rewards</p>
-      <p class="sub">Point your phone camera below — no app download required</p>
+      <p class="headline">${headlineText}</p>
+      <p class="sub">${subText}</p>
       <div class="qr-box"><img src="${qrDataUrl}" alt="${storeName} QR Code" /></div>
       <div class="meta">
         <div>

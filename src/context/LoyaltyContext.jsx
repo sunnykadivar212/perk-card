@@ -4,9 +4,11 @@ import { applyThemeToDocument, DEFAULT_THEME } from '../config/theme';
 import {
   api,
   getAuthSession,
+  getMemberIdentity,
   getSavedCustomerId,
   loadStateSync,
   saveCustomerId,
+  saveMemberIdentity,
   saveStateSync,
   setAuthSession,
   STORAGE_KEY,
@@ -35,6 +37,7 @@ export function LoyaltyProvider({ children }) {
   const [backendOnline, setBackendOnline] = useState(false);
   const [storeNotFound, setStoreNotFound] = useState(false);
   const [authSession, setAuthState] = useState(() => getAuthSession());
+  const [walletCards, setWalletCards] = useState([]);
 
   const customer = useMemo(() => findActiveCustomer(state), [state]);
 
@@ -76,6 +79,22 @@ export function LoyaltyProvider({ children }) {
         if (cancelled) return;
         setBackendOnline(true);
         setStoreNotFound(false);
+
+        const savedForStore = getSavedCustomerId(storeSlug);
+        const identity = getMemberIdentity();
+        if (!savedForStore && identity?.phone) {
+          try {
+            const joined = await api.loginCustomer(storeSlug, identity);
+            if (!cancelled && joined?.customerId) {
+              saveCustomerId(storeSlug, joined.customerId);
+              applyServerState(joined.state, joined.customerId);
+              return;
+            }
+          } catch {
+            // Fall through to default state if auto-join fails
+          }
+        }
+
         applyServerState(serverState);
       } catch (err) {
         if (cancelled) return;
@@ -106,6 +125,27 @@ export function LoyaltyProvider({ children }) {
       if (eventSource) eventSource.close();
     };
   }, [storeSlug, applyServerState]);
+
+  // Sync customer's multi-store wallet cards when signed-in customer or store state updates
+  useEffect(() => {
+    const phone = customer?.phone;
+    if (!phone) return undefined;
+    if (!backendOnline) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    api
+      .getCustomerWallet(phone)
+      .then((cards) => {
+        if (!cancelled) setWalletCards(cards);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [backendOnline, customer?.phone, state.updatedAt]);
 
   // Verify existing auth token against backend
   useEffect(() => {
@@ -325,6 +365,10 @@ export function LoyaltyProvider({ children }) {
           saveCustomerId(storeSlug, res.customerId);
           applyServerState(res.state, res.customerId);
           const matched = res.state.customers.find((c) => c.id === res.customerId);
+          saveMemberIdentity({
+            phone: matched?.phone || phone,
+            name: matched?.name || name,
+          });
           return {
             ok: true,
             isNew: res.isNew,
@@ -337,6 +381,7 @@ export function LoyaltyProvider({ children }) {
         }
       }
 
+      saveMemberIdentity({ phone, name });
       const existing = state.customers.find(
         (c) => normalizePhone(c.phone) === clean
       );
@@ -358,6 +403,10 @@ export function LoyaltyProvider({ children }) {
   const updateProfile = useCallback(
     async (profile) => {
       dispatch({ type: ACTIONS.UPDATE_PROFILE, payload: profile });
+      saveMemberIdentity({
+        phone: profile?.phone || customer?.phone,
+        name: profile?.name || customer?.name,
+      });
       if (backendOnline && customer?.id) {
         try {
           const res = await api.updateCustomer(storeSlug, customer.id, profile);
@@ -476,7 +525,7 @@ export function LoyaltyProvider({ children }) {
           const waitMins = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 60000));
           return {
             ok: false,
-            message: `Self check-in cooldown active (${waitMins}m left). Show your Member Pass QR to the cashier!`,
+            message: `Self check-in cooldown active (${waitMins}m left). Give your phone number to the cashier for instant stamping!`,
           };
         }
       }
@@ -657,13 +706,21 @@ export function LoyaltyProvider({ children }) {
         try {
           const res = await api.addRewardOwner(storeSlug, reward);
           applyServerState(res.state);
-          return { ok: true };
+          return { ok: true, reward: res.reward };
         } catch (err) {
           return { ok: false, message: err.message };
         }
       }
-      dispatch({ type: ACTIONS.ADD_REWARD, payload: reward });
-      return { ok: true };
+      const localReward = {
+        id: `r-${Date.now()}`,
+        stampsRequired: Math.max(1, Number(reward.stampsRequired || 5)),
+        label: String(reward.label || '15% OFF').trim(),
+        title: String(reward.title || 'Special Loyalty Reward').trim(),
+        color: reward.color === 'amber' ? 'amber' : 'brand',
+        expiry: reward.expiry || '2026-12-31',
+      };
+      dispatch({ type: ACTIONS.ADD_REWARD, payload: localReward });
+      return { ok: true, reward: localReward };
     },
     [backendOnline, storeSlug, applyServerState]
   );
@@ -805,6 +862,7 @@ export function LoyaltyProvider({ children }) {
       rewards: state.rewards,
       customers: state.customers,
       customer,
+      walletCards,
       redemptions: state.redemptions,
       counterTokens: state.counterTokens || [],
       lastStampAction: state.lastStampAction || null,
@@ -843,6 +901,7 @@ export function LoyaltyProvider({ children }) {
       isStaffForStore,
       isOwnerForStore,
       customer,
+      walletCards,
       signupStore,
       loginWithPin,
       loginAsOwner,

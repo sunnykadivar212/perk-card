@@ -1,12 +1,10 @@
-import { AlertCircle, ArrowRight, CheckCircle2, QrCode, ScanLine } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
 import { ManualCodeInput } from '../components/scan/ManualCodeInput';
-import { MemberPassCard } from '../components/scan/MemberPassCard';
 import { Scanner } from '../components/scan/Scanner';
 import { Button } from '../components/ui/Button';
-import { Tabs } from '../components/ui/Tabs';
 import { useLoyalty } from '../hooks/useLoyalty';
 
 export default function Scan({ onNavigate, onToast }) {
@@ -18,10 +16,6 @@ export default function Scan({ onNavigate, onToast }) {
       ? `/s/${encodeURIComponent(storeSlug)}`
       : '';
 
-  const searchParams = new URLSearchParams(location.search);
-  const initialTab = searchParams.get('tab') === 'pass' ? 'pass' : 'scan';
-
-  const [mode, setMode] = useState(initialTab);
   const [lastResult, setLastResult] = useState(null);
   const [scanError, setScanError] = useState('');
   const processedQueryRef = useRef(false);
@@ -70,23 +64,14 @@ export default function Scan({ onNavigate, onToast }) {
         business={business}
         stamps={customer?.stamps ?? 0}
         cardCycle={customer?.cardCycle || 1}
-        subtitle="Check In & Earn"
+        subtitle="Scan Store QR"
       />
 
-      <div className="px-4 -mt-3.5 relative z-10">
-        <Tabs
-          tabs={[
-            { id: 'scan', label: 'Scan Counter QR' },
-            { id: 'pass', label: 'My Member Pass' },
-          ]}
-          activeTab={mode}
-          onChange={setMode}
-          variant="segmented"
-          layoutId="scan-mode-tab"
-        />
-      </div>
-
       <div className="flex-1 space-y-4 px-4 py-4">
+        <div className="rounded-2xl border border-line bg-card/80 px-3.5 py-2.5 text-[11px] leading-relaxed text-muted">
+          <strong className="text-ink">Collect stamps:</strong> Point your camera at {business.name}&apos;s Table QR or Cashier&apos;s Bill QR, or enter their store/bill code below.
+        </div>
+
         {lastResult && (
           <div
             role="status"
@@ -120,26 +105,8 @@ export default function Scan({ onNavigate, onToast }) {
           </div>
         )}
 
-        {mode === 'pass' ? (
-          <MemberPassCard customer={customer} business={business} />
-        ) : (
-          <>
-            <Scanner
-              onScanSuccess={(text) => handleCode(text)}
-              active={mode === 'scan'}
-            />
-            <ManualCodeInput onSubmitCode={handleCode} />
-            <button
-              type="button"
-              onClick={() => setMode('pass')}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-line bg-card py-3 text-xs font-semibold text-ink hover:border-accent/50 transition-colors"
-            >
-              <QrCode className="h-4 w-4 text-accent" />
-              Prefer cashier to scan you? Show My Member Pass
-              <ScanLine className="h-3.5 w-3.5 text-muted" />
-            </button>
-          </>
-        )}
+        <Scanner onScanSuccess={(text) => handleCode(text)} active />
+        <ManualCodeInput storeCode={business.storeCode} onSubmitCode={handleCode} />
       </div>
     </div>
   );

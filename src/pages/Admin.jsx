@@ -318,6 +318,7 @@ export default function Admin() {
             <div className="grid gap-6 lg:grid-cols-3">
               <div className="lg:col-span-2">
                 <RewardEditor
+                  business={business}
                   rewards={rewards}
                   totalSlots={business.totalSlots}
                   onAddReward={addReward}

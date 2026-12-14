@@ -1,7 +1,6 @@
 import {
   CheckCircle2,
   Phone,
-  QrCode,
   Receipt,
   RotateCcw,
   ShieldCheck,
@@ -10,10 +9,8 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { BRAND } from '../../config/brand';
-import { normalizePhone, parseQrPayload } from '../../utils/codes';
-import { Scanner } from '../scan/Scanner';
+import { normalizePhone } from '../../utils/codes';
 import { Button } from '../ui/Button';
-import { Modal } from '../ui/Modal';
 
 export function AddStampPanel({
   business,
@@ -33,7 +30,6 @@ export function AddStampPanel({
 
   const [verifyCode, setVerifyCode] = useState('');
   const [verifyResult, setVerifyResult] = useState(null);
-  const [scanOpen, setScanOpen] = useState(false);
 
   const cleanInputPhone = normalizePhone(phone);
   const matchedCustomer = useMemo(
@@ -92,33 +88,6 @@ export function AddStampPanel({
     }
   };
 
-  const handleAdminQrScan = async (decodedText) => {
-    setScanOpen(false);
-    const parsed = parseQrPayload(decodedText);
-
-    if (parsed.type === 'member_pass') {
-      const scannedDigits = normalizePhone(parsed.value);
-      const found = customers.find((c) => normalizePhone(c.phone) === scannedDigits);
-      onPhoneChange?.(found ? found.phone : parsed.value);
-      setCustomerName('');
-      onFeedback?.(
-        found
-          ? `Loaded ${found.name} (${found.stamps}/${business?.totalSlots || 15} stamps).`
-          : `Scanned new member (${parsed.value}). Tap Stamp to register!`
-      );
-      return;
-    }
-
-    if (parsed.type === 'redeem_code' || /^[A-Z0-9]{6}$/.test(parsed.value)) {
-      const res = await onVerifyCode(parsed.value);
-      setVerifyResult(res);
-      onFeedback?.(res.message, res.ok ? 'success' : 'error');
-      return;
-    }
-
-    onFeedback?.('QR recognized as neither a Member Pass nor a Reward Code.', 'error');
-  };
-
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       {/* Counter POS Stamp Card */}
@@ -129,18 +98,12 @@ export function AddStampPanel({
               Counter POS · Issue Stamp
             </h2>
             <p className="text-xs text-muted">
-              Scan a customer&apos;s Member Pass QR or enter their phone number at checkout.
+              Select a customer or enter their phone number at checkout to issue stamps.
             </p>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            onClick={() => setScanOpen(true)}
-          >
-            <QrCode className="h-4 w-4" />
-            Scan Customer / Reward QR
-          </Button>
+          <span className="rounded-full bg-brand-light px-3 py-1 text-xs font-semibold text-brand-fg">
+            Cashier POS
+          </span>
         </div>
 
         {/* Quick-select customer chips */}
@@ -325,7 +288,7 @@ export function AddStampPanel({
                 Verify Reward Code
               </h2>
               <p className="text-xs text-muted">
-                Enter code, scan QR, or tap a pending claim below.
+                Enter the 6-char code or tap a pending claim below.
               </p>
             </div>
           </div>
@@ -402,14 +365,6 @@ export function AddStampPanel({
           )}
         </div>
       </section>
-
-      <Modal
-        open={scanOpen}
-        onClose={() => setScanOpen(false)}
-        title="Scan Customer or Reward QR"
-      >
-        <Scanner onScanSuccess={handleAdminQrScan} active={scanOpen} />
-      </Modal>
     </div>
   );
 }

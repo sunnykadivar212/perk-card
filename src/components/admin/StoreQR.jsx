@@ -13,7 +13,7 @@ export function StoreQR({
   onFeedback,
 }) {
   const qrWrapRef = useRef(null);
-  const [mode, setMode] = useState('live'); // live | standee
+  const [mode, setMode] = useState('standee'); // standee | live
   const [stampAmount, setStampAmount] = useState(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -71,18 +71,16 @@ export function StoreQR({
 
   return (
     <section className="rounded-3xl border border-line bg-card p-6 shadow-soft text-center">
+      <div className="mb-3">
+        <h2 className="font-display text-base font-bold text-ink">
+          Restaurant QR Codes
+        </h2>
+        <p className="mt-0.5 text-[11px] text-muted">
+          Print Table QR for self-scan, or show One-Time Bill QR after payment.
+        </p>
+      </div>
+
       <div className="flex items-center justify-center gap-1 rounded-xl bg-surface p-1 text-xs font-semibold">
-        <button
-          type="button"
-          onClick={() => setMode('live')}
-          className={`flex-1 rounded-lg py-1.5 transition-colors ${
-            mode === 'live'
-              ? 'bg-card text-ink shadow-sm'
-              : 'text-muted hover:text-ink'
-          }`}
-        >
-          Live Counter Code
-        </button>
         <button
           type="button"
           onClick={() => setMode('standee')}
@@ -92,7 +90,18 @@ export function StoreQR({
               : 'text-muted hover:text-ink'
           }`}
         >
-          Printable Standee
+          Printable Table QR
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('live')}
+          className={`flex-1 rounded-lg py-1.5 transition-colors ${
+            mode === 'live'
+              ? 'bg-card text-ink shadow-sm'
+              : 'text-muted hover:text-ink'
+          }`}
+        >
+          One-Time Bill QR
         </button>
       </div>
 

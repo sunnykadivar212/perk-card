@@ -2,7 +2,7 @@ import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../ui/Button';
 
-export function ManualCodeInput({ onSubmitCode }) {
+export function ManualCodeInput({ storeCode = 'TEAPOST-101', onSubmitCode }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
 
@@ -10,7 +10,7 @@ export function ManualCodeInput({ onSubmitCode }) {
     e.preventDefault();
     const cleaned = code.trim().toUpperCase();
     if (!cleaned) {
-      setError('Please enter the counter or store code.');
+      setError('Please enter the store or bill code.');
       return;
     }
     setError('');
@@ -32,10 +32,11 @@ export function ManualCodeInput({ onSubmitCode }) {
         </div>
         <div>
           <h3 className="font-display text-sm font-bold text-ink">
-            Enter Counter Code
+            Or Type Store / Bill Code
           </h3>
           <p className="text-[11px] text-muted">
-            Type the check-in code shown on the cashier&apos;s screen (e.g. CHK-4K9P).
+            Enter the store code on the table standee (e.g.{' '}
+            <code className="font-mono text-ink/90">{storeCode}</code>) or cashier&apos;s bill code (<code className="font-mono text-ink/90">CHK-...</code>).
           </p>
         </div>
       </div>
@@ -48,8 +49,8 @@ export function ManualCodeInput({ onSubmitCode }) {
             setCode(e.target.value);
             if (error) setError('');
           }}
-          placeholder="e.g. CHK-4K9P"
-          aria-label="Enter counter code"
+          placeholder={`e.g. ${storeCode} or CHK-4K9P`}
+          aria-label="Enter store or bill code"
           className="min-h-[44px] w-full rounded-xl border border-line bg-surface px-3.5 text-sm font-mono uppercase tracking-wider text-ink placeholder:normal-case placeholder:tracking-normal placeholder:font-sans focus:border-accent focus:outline-none"
         />
         {error && (

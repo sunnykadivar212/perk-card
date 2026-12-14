@@ -13,6 +13,7 @@ import {
 import {
   db,
   getAllStoresOverview,
+  getCustomerWallet,
   getStoreBySlug,
   getStoreState,
   initDatabase,
@@ -620,6 +621,13 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // Customer Multi-Store Wallet lookup by phone
+    if (req.method === 'GET' && pathname === '/api/wallet') {
+      const phone = url.searchParams.get('phone') || '';
+      const cards = getCustomerWallet(phone);
+      return sendJson(res, 200, { ok: true, cards });
+    }
+
     // Store-scoped endpoints: /api/stores/:slug/...
     const storeMatch = pathname.match(/^\/api\/stores\/([^/]+)(\/.*)?$/);
     if (!storeMatch) {
@@ -836,7 +844,7 @@ const server = createServer(async (req, res) => {
           return sendJson(res, 429, {
             ok: false,
             cooldown: true,
-            message: `Self check-in cooldown active (${waitMins}m left). Show your Member Pass QR to the cashier for instant stamping!`,
+            message: `Self check-in cooldown active (${waitMins}m left). Give your phone number to the cashier for instant stamping!`,
           });
         }
       }
@@ -1214,20 +1222,32 @@ const server = createServer(async (req, res) => {
       }
 
       const id = `r-${Date.now()}`;
+      const createdReward = {
+        id,
+        stampsRequired: Math.max(1, Number(body.stampsRequired || 5)),
+        label: String(body.label || '15% OFF').trim(),
+        title: String(body.title || 'Special Loyalty Reward').trim(),
+        color: body.color === 'amber' ? 'amber' : 'brand',
+        expiry: body.expiry || '2026-12-31',
+      };
       db.prepare(
         'INSERT INTO rewards (id, store_id, stamps_required, label, title, color, expiry) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(
-        id,
+        createdReward.id,
         store.id,
-        Math.max(1, Number(body.stampsRequired || 5)),
-        String(body.label || '15% OFF').trim(),
-        String(body.title || 'Special Loyalty Reward').trim(),
-        body.color === 'amber' ? 'amber' : 'brand',
-        body.expiry || '2026-12-31'
+        createdReward.stampsRequired,
+        createdReward.label,
+        createdReward.title,
+        createdReward.color,
+        createdReward.expiry
       );
 
       broadcastStoreUpdate(slug, 'rewards-updated');
-      return sendJson(res, 201, { ok: true, state: getStoreState(slug) });
+      return sendJson(res, 201, {
+        ok: true,
+        reward: createdReward,
+        state: getStoreState(slug),
+      });
     }
 
     const rewardPatchMatch = subPath.match(/^\/rewards\/([^/]+)$/);
