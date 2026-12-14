@@ -8,9 +8,10 @@ import { DEFAULT_THEME } from '../config/theme';
 import { useLoyalty } from '../hooks/useLoyalty';
 
 const PLANS = [
-  { id: 'starter', name: 'Starter', monthly: 19, yearly: 15, summary: '1 store · 500 cards · 2 rewards' },
+  { id: 'trial', name: 'Free Trial', monthly: 0, yearly: 0, summary: '1 store · 100 cards · 1 reward only' },
+  { id: 'starter', name: 'Starter', monthly: 19, yearly: 15, summary: '1 store · 1,000 cards · up to 5 rewards' },
   { id: 'growth', name: 'Growth', monthly: 39, yearly: 31, summary: 'Unlimited cards, rewards & CSV' },
-  { id: 'pro', name: 'Pro', monthly: 79, yearly: 63, summary: 'Multi-branch & custom branding' },
+  { id: 'pro', name: 'Pro', monthly: 79, yearly: 63, summary: 'Up to 5 branches & custom branding' },
 ];
 
 export default function Signup() {
@@ -148,7 +149,7 @@ export default function Signup() {
                           {p.name}
                         </span>
                         <span className="font-display text-sm font-extrabold text-accent">
-                          ${price}/mo
+                          {price === 0 ? 'Free' : `$${price}/mo`}
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-muted">{p.summary}</p>

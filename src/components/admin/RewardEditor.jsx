@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../ui/Button';
 
@@ -15,10 +15,15 @@ export function RewardEditor({
   const [title, setTitle] = useState('Get a Free Cookie on your 5th Visit');
   const [color, setColor] = useState('brand');
   const [expiry, setExpiry] = useState('2026-12-31');
+  const [formError, setFormError] = useState('');
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    if (!label.trim() || !title.trim()) return;
+    if (!label.trim() || !title.trim()) {
+      setFormError('Please enter both a badge label and reward title.');
+      return;
+    }
+    setFormError('');
     const res = await onAddReward({
       stampsRequired: Math.min(totalSlots, Math.max(1, Number(stampsRequired))),
       label,
@@ -27,7 +32,9 @@ export function RewardEditor({
       expiry,
     });
     if (res && res.ok === false) {
-      onFeedback?.(res.message || 'Could not add reward.', 'error');
+      const msg = res.message || 'Could not add reward.';
+      setFormError(msg);
+      onFeedback?.(msg, 'error');
       return;
     }
     onFeedback?.(`Added milestone reward at ${stampsRequired} stamps!`);
@@ -120,6 +127,7 @@ export function RewardEditor({
               <button
                 type="button"
                 onClick={() => {
+                  setFormError('');
                   onRemoveReward(reward.id);
                   onFeedback?.(`Removed ${reward.label}`);
                 }}
@@ -141,8 +149,8 @@ export function RewardEditor({
         <p className="text-xs font-bold uppercase tracking-wider text-muted">
           Add New Milestone
         </p>
-        <div className="grid gap-3 sm:grid-cols-5">
-          <div>
+        <div className="grid gap-3 sm:grid-cols-12">
+          <div className="sm:col-span-2">
             <label className="block text-[11px] font-medium text-muted mb-1">
               Stamps
             </label>
@@ -155,7 +163,7 @@ export function RewardEditor({
               className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink"
             />
           </div>
-          <div>
+          <div className="sm:col-span-3">
             <label className="block text-[11px] font-medium text-muted mb-1">
               Badge
             </label>
@@ -167,9 +175,9 @@ export function RewardEditor({
               className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink"
             />
           </div>
-          <div className="sm:col-span-2">
+          <div className="sm:col-span-7">
             <label className="block text-[11px] font-medium text-muted mb-1">
-              Title
+              Reward Title
             </label>
             <input
               type="text"
@@ -178,34 +186,49 @@ export function RewardEditor({
               className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink"
             />
           </div>
-          <div>
+
+          <div className="sm:col-span-4">
             <label className="block text-[11px] font-medium text-muted mb-1">
-              Colour &amp; Expiry
+              Badge Colour
             </label>
-            <div className="flex gap-1.5">
-              <select
-                value={color === 'red' ? 'brand' : color}
-                onChange={(e) => setColor(e.target.value)}
-                aria-label="Badge color"
-                className="min-h-[42px] rounded-xl border border-line bg-surface px-2 text-xs text-ink"
-              >
-                <option value="brand">Tea Green</option>
-                <option value="amber">Chai Gold</option>
-              </select>
-              <input
-                type="date"
-                value={expiry}
-                onChange={(e) => setExpiry(e.target.value)}
-                aria-label="Reward expiry"
-                className="min-h-[42px] flex-1 min-w-0 rounded-xl border border-line bg-surface px-2 text-xs text-ink"
-              />
-            </div>
+            <select
+              value={color === 'red' ? 'brand' : color}
+              onChange={(e) => setColor(e.target.value)}
+              aria-label="Badge color"
+              className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink"
+            >
+              <option value="brand">Tea Green</option>
+              <option value="amber">Chai Gold</option>
+            </select>
+          </div>
+          <div className="sm:col-span-4">
+            <label className="block text-[11px] font-medium text-muted mb-1">
+              Expiry Date
+            </label>
+            <input
+              type="date"
+              value={expiry}
+              onChange={(e) => setExpiry(e.target.value)}
+              aria-label="Reward expiry"
+              className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink"
+            />
+          </div>
+          <div className="sm:col-span-4 flex items-end">
+            <Button type="submit" size="md" variant="secondary" className="w-full min-h-[42px] whitespace-nowrap">
+              <Plus className="h-4 w-4" />
+              Add Milestone
+            </Button>
           </div>
         </div>
-        <Button type="submit" size="sm" variant="secondary">
-          <Plus className="h-4 w-4" />
-          Add Reward Milestone
-        </Button>
+        {formError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-2.5 text-xs font-medium text-red-200"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
+            <span>{formError}</span>
+          </div>
+        )}
       </form>
     </section>
   );

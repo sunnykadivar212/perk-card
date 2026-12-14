@@ -7,9 +7,10 @@ import { Button } from '../ui/Button';
 import { ThemePicker } from './ThemePicker';
 
 const PLAN_OPTIONS = [
-  { id: 'starter', name: 'Starter', desc: '1 location · 500 cards · 2 rewards' },
-  { id: 'growth', name: 'Growth', desc: 'Unlimited cards & rewards · CSV export' },
-  { id: 'pro', name: 'Pro', desc: '5 locations · Custom branding & alerts' },
+  { id: 'trial', name: 'Free Trial', desc: '1 store · 100 cards · 1 reward' },
+  { id: 'starter', name: 'Starter', desc: '1 store · 1,000 cards · 5 rewards' },
+  { id: 'growth', name: 'Growth', desc: 'Unlimited cards & rewards · CSV' },
+  { id: 'pro', name: 'Pro', desc: '5 locations · Custom branding' },
 ];
 
 export function BusinessSettings({
@@ -80,7 +81,7 @@ export function BusinessSettings({
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="grid items-start gap-6 lg:grid-cols-2">
       {/* Store Profile & Loyalty Rules */}
       <form
         onSubmit={handleSaveStore}
@@ -219,7 +220,7 @@ export function BusinessSettings({
                 {business.plan || 'growth'}
               </span>
             </div>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               {PLAN_OPTIONS.map((p) => {
                 const active = (business.plan || 'growth') === p.id;
                 return (
@@ -254,7 +255,7 @@ export function BusinessSettings({
       </form>
 
       {/* Menu Manager */}
-      <section className="rounded-3xl border border-line bg-card p-6 shadow-soft flex flex-col justify-between gap-4">
+      <section className="rounded-3xl border border-line bg-card p-6 shadow-soft flex flex-col gap-5">
         <div>
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-accent">
@@ -270,7 +271,7 @@ export function BusinessSettings({
             </div>
           </div>
 
-          <div className="mt-4 max-h-60 space-y-2 overflow-y-auto pr-1">
+          <div className="mt-4 max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
             {(business.menu || []).map((item) => (
               <div
                 key={item.id}

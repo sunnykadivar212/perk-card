@@ -5,18 +5,33 @@ import { Button } from '../ui/Button';
 
 const TIERS = [
   {
+    id: 'trial',
+    name: 'Free Trial',
+    monthly: 0,
+    yearly: 0,
+    desc: 'Try digital loyalty cards risk-free at your counter.',
+    features: [
+      '1 store location & custom QR code',
+      'Up to 100 active stamp cards',
+      '1 milestone reward',
+      'Google Review & social links',
+    ],
+    cta: 'Start Free Trial',
+    popular: false,
+  },
+  {
     id: 'starter',
     name: 'Starter',
     monthly: 19,
     yearly: 15,
-    desc: 'Perfect for a single café, bakery, or studio counter.',
+    desc: 'Perfect for a single café, bakery, or tea counter.',
     features: [
-      '1 store location & custom QR code',
-      'Up to 500 active stamp cards',
-      '2 milestone rewards',
-      'Google Review & social links',
+      '1 store location & custom QR standee',
+      'Up to 1,000 active stamp cards',
+      'Up to 5 milestone rewards',
+      'Spend-per-stamp & cooldown rules',
     ],
-    cta: 'Start Free Trial',
+    cta: 'Choose Starter',
     popular: false,
   },
   {
@@ -28,8 +43,8 @@ const TIERS = [
     features: [
       'Unlimited customers & stamps',
       'Unlimited milestone rewards & expiry',
-      'Digital menu tab with search',
-      'Staff PIN dashboard & code verification',
+      'Digital menu tab & CSV export',
+      'Cashier PIN + Owner role controls',
     ],
     cta: 'Choose Growth',
     popular: true,
@@ -42,11 +57,11 @@ const TIERS = [
     desc: 'Multi-branch brands wanting analytics and custom branding.',
     features: [
       'Up to 5 store locations',
-      'Custom domain & white-label theme',
-      'WhatsApp / SMS milestone alerts',
-      'CSV export & priority support',
+      'Custom store theme & white-label',
+      'Priority support & CSV exports',
+      'Unlimited rewards, staff & sync',
     ],
-    cta: 'Talk to Sales',
+    cta: 'Choose Pro',
     popular: false,
   },
 ];
@@ -56,7 +71,7 @@ export function Pricing() {
 
   return (
     <section id="pricing" className="border-y border-line bg-card/60 py-16 sm:py-20">
-      <div className="mx-auto max-w-6xl px-4 sm:px-6">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="mx-auto max-w-2xl text-center">
           <p className="text-xs font-bold uppercase tracking-widest text-accent">
             Pricing
@@ -87,13 +102,13 @@ export function Pricing() {
           </div>
         </div>
 
-        <div className="mt-12 grid gap-6 lg:grid-cols-3">
+        <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
           {TIERS.map((tier) => {
             const price = yearly ? tier.yearly : tier.monthly;
             return (
               <div
-                key={tier.name}
-                className={`relative flex flex-col justify-between rounded-3xl border p-7 ${
+                key={tier.id}
+                className={`relative flex flex-col justify-between rounded-3xl border p-6 ${
                   tier.popular
                     ? 'border-accent bg-card shadow-soft ring-2 ring-accent/25'
                     : 'border-line bg-card/70'
@@ -112,9 +127,11 @@ export function Pricing() {
 
                   <div className="mt-5 flex items-baseline gap-1">
                     <span className="font-display text-4xl font-extrabold text-ink">
-                      ${price}
+                      {price === 0 ? 'Free' : `$${price}`}
                     </span>
-                    <span className="text-sm text-muted">/month</span>
+                    <span className="text-sm text-muted">
+                      {price === 0 ? '/ 14 days' : '/month'}
+                    </span>
                   </div>
 
                   <ul className="mt-6 space-y-3">

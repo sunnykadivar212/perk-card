@@ -1,12 +1,21 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 export const PLAN_LIMITS = {
+  trial: {
+    name: 'Free Trial',
+    monthly: 0,
+    yearly: 0,
+    maxRewards: 1,
+    maxCustomers: 100,
+    maxLocations: 1,
+    allowCsvExport: false,
+  },
   starter: {
     name: 'Starter',
     monthly: 19,
     yearly: 15,
-    maxRewards: 2,
-    maxCustomers: 500,
+    maxRewards: 5,
+    maxCustomers: 1000,
     maxLocations: 1,
     allowCsvExport: false,
   },

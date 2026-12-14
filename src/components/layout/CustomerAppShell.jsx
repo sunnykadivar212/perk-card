@@ -35,7 +35,10 @@ export function CustomerAppShell({ embedded = false }) {
   const showToast = useCallback((message, type = 'success') => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ id: Date.now(), message, type });
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = window.setTimeout(
+      () => setToast(null),
+      type === 'error' ? 4500 : 2600
+    );
   }, []);
 
   useEffect(() => {
@@ -131,7 +134,11 @@ export function CustomerAppShell({ embedded = false }) {
         reward={redeemTarget?.reward}
         redemption={redeemTarget?.redemption}
       />
-      <Toast toast={toast} />
+      <Toast
+        toast={toast}
+        bottomClass="bottom-24"
+        onDismiss={() => setToast(null)}
+      />
     </>
   );
 

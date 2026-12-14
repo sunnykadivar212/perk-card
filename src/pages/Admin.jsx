@@ -69,7 +69,10 @@ export default function Admin() {
   const showToast = useCallback((message, type = 'success') => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setToast({ id: Date.now(), message, type });
-    timerRef.current = window.setTimeout(() => setToast(null), 2800);
+    timerRef.current = window.setTimeout(
+      () => setToast(null),
+      type === 'error' ? 5000 : 2800
+    );
   }, []);
 
   if (storeNotFound) {
@@ -353,7 +356,7 @@ export default function Admin() {
         </footer>
       </main>
 
-      <Toast toast={toast} />
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

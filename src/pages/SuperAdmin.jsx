@@ -163,7 +163,10 @@ export default function SuperAdmin() {
   const showToast = useCallback((message, type = 'success') => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setToast({ id: Date.now(), message, type });
-    timerRef.current = window.setTimeout(() => setToast(null), 2800);
+    timerRef.current = window.setTimeout(
+      () => setToast(null),
+      type === 'error' ? 5000 : 2800
+    );
   }, []);
 
   const loadStores = useCallback(async () => {
@@ -404,6 +407,7 @@ export default function SuperAdmin() {
                 className="min-h-[40px] rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
               >
                 <option value="all">All Plans</option>
+                <option value="trial">Free Trial</option>
                 <option value="starter">Starter</option>
                 <option value="growth">Growth</option>
                 <option value="pro">Pro</option>
@@ -468,6 +472,7 @@ export default function SuperAdmin() {
                             aria-label={`Plan for ${s.name}`}
                             className="min-h-[34px] rounded-lg border border-line bg-surface px-2 text-xs font-semibold capitalize text-ink"
                           >
+                            <option value="trial">Free Trial</option>
                             <option value="starter">Starter</option>
                             <option value="growth">Growth</option>
                             <option value="pro">Pro</option>
@@ -578,7 +583,7 @@ export default function SuperAdmin() {
         </section>
       </main>
 
-      <Toast toast={toast} />
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }

@@ -366,19 +366,21 @@ const server = createServer(async (req, res) => {
         now
       );
 
-      // Seed 2 starter rewards
+      // Seed default rewards respecting plan limits (1 for Free Trial, 2 otherwise)
       const insertReward = db.prepare(
         'INSERT INTO rewards (id, store_id, stamps_required, label, title, color, expiry) VALUES (?, ?, ?, ?, ?, ?, ?)'
       );
-      insertReward.run(
-        `r-${Date.now()}-1`,
-        storeId,
-        5,
-        '15% OFF',
-        `Get 15% OFF on your 5th visit at ${businessName}`,
-        'brand',
-        '2027-12-31'
-      );
+      if (plan !== 'trial') {
+        insertReward.run(
+          `r-${Date.now()}-1`,
+          storeId,
+          5,
+          '15% OFF',
+          `Get 15% OFF on your 5th visit at ${businessName}`,
+          'brand',
+          '2027-12-31'
+        );
+      }
       insertReward.run(
         `r-${Date.now()}-2`,
         storeId,
@@ -1204,9 +1206,10 @@ const server = createServer(async (req, res) => {
         .prepare('SELECT COUNT(*) AS total FROM rewards WHERE store_id = ?')
         .get(store.id).total;
       if (rewardCount >= limits.maxRewards) {
+        const rewardWord = limits.maxRewards === 1 ? '1 reward' : `${limits.maxRewards} rewards`;
         return sendJson(res, 403, {
           ok: false,
-          message: `${limits.name} plan allows up to ${limits.maxRewards} rewards. Upgrade to Growth for unlimited milestones.`,
+          message: `${limits.name} plan allows up to ${rewardWord}. Upgrade your plan to add more milestones.`,
         });
       }
 
