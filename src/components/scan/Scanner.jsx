@@ -2,7 +2,7 @@ import { Camera, CameraOff, RefreshCw } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../ui/Button';
 
-export function Scanner({ onScanSuccess, active = true }) {
+export function Scanner({ onScanSuccess, active = true, businessName = 'store' }) {
   const elementId = `qr-reader-${useId().replace(/:/g, '')}`;
   const scannerRef = useRef(null);
   const [status, setStatus] = useState('idle'); // idle | starting | scanning | error
@@ -110,7 +110,7 @@ export function Scanner({ onScanSuccess, active = true }) {
                   Scan Counter QR Code
                 </p>
                 <p className="mt-1 text-xs text-stone-300 max-w-[230px]">
-                  Point your camera at the Tea Post QR standee at checkout.
+                  Point your camera at the {businessName} QR standee at checkout.
                 </p>
                 <Button
                   size="sm"

@@ -75,10 +75,16 @@ export function parseQrPayload(raw = '') {
     };
   }
 
-  // Handle full URLs like https://domain.com/app/scan?code=TEAPOST-101
+  // Handle full URLs like https://domain.com/s/my-store/app/scan?code=MYSTOR-101
   if (/^https?:\/\//i.test(text)) {
     try {
       const url = new URL(text);
+      const slugMatch = url.pathname.match(/^\/s\/([^/]+)/);
+      const targetSlug = slugMatch
+        ? decodeURIComponent(slugMatch[1])
+        : url.pathname.startsWith('/app')
+          ? 'teapost'
+          : null;
       const paramCode =
         url.searchParams.get('code') ||
         url.searchParams.get('store') ||
@@ -87,6 +93,7 @@ export function parseQrPayload(raw = '') {
         return {
           type: 'counter_code',
           value: paramCode.trim().toUpperCase(),
+          storeSlug: targetSlug,
         };
       }
     } catch {

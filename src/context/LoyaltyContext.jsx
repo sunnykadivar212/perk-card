@@ -35,6 +35,7 @@ export function LoyaltyProvider({ children }) {
 
   const [state, dispatch] = useReducer(loyaltyReducer, null, loadStateSync);
   const [backendOnline, setBackendOnline] = useState(false);
+  const [loadedSlug, setLoadedSlug] = useState(null);
   const [storeNotFound, setStoreNotFound] = useState(false);
   const [authSession, setAuthState] = useState(() => getAuthSession());
   const [walletCards, setWalletCards] = useState([]);
@@ -88,6 +89,7 @@ export function LoyaltyProvider({ children }) {
             if (!cancelled && joined?.customerId) {
               saveCustomerId(storeSlug, joined.customerId);
               applyServerState(joined.state, joined.customerId);
+              setLoadedSlug(storeSlug);
               return;
             }
           } catch {
@@ -96,6 +98,7 @@ export function LoyaltyProvider({ children }) {
         }
 
         applyServerState(serverState);
+        setLoadedSlug(storeSlug);
       } catch (err) {
         if (cancelled) return;
         if (err.status === 404) {
@@ -105,6 +108,7 @@ export function LoyaltyProvider({ children }) {
           setBackendOnline(false);
           setStoreNotFound(false);
         }
+        setLoadedSlug(storeSlug);
       }
     };
 
@@ -371,6 +375,7 @@ export function LoyaltyProvider({ children }) {
           });
           return {
             ok: true,
+            customerId: res.customerId,
             isNew: res.isNew,
             message: res.isNew
               ? 'Welcome! Your loyalty card is ready.'
@@ -438,20 +443,40 @@ export function LoyaltyProvider({ children }) {
   );
 
   const claimCounterCheckin = useCallback(
-    async (rawInput) => {
+    async (rawInput, customerIdOverride = null) => {
       const parsed = parseQrPayload(rawInput);
       const clean = normalizeStoreCode(parsed.value || rawInput);
       if (!clean) {
         return { ok: false, message: 'Please enter or scan a counter code.' };
       }
 
-      if (backendOnline && customer?.id) {
+      if (parsed.storeSlug && parsed.storeSlug !== storeSlug) {
+        const targetBase =
+          parsed.storeSlug !== 'teapost'
+            ? `/s/${encodeURIComponent(parsed.storeSlug)}`
+            : '';
+        return {
+          ok: false,
+          redirectTo: `${targetBase}/app/scan?code=${encodeURIComponent(clean)}`,
+        };
+      }
+
+      const activeCustomerId = customerIdOverride || customer?.id;
+      if (backendOnline) {
+        if (!activeCustomerId) {
+          return {
+            ok: false,
+            needsCustomer: true,
+            pendingCode: clean,
+            message: 'Enter your phone number to collect this stamp on your loyalty card.',
+          };
+        }
         try {
           const res = await api.checkinCustomer(storeSlug, {
-            customerId: customer.id,
+            customerId: activeCustomerId,
             code: clean,
           });
-          applyServerState(res.state, customer.id);
+          applyServerState(res.state, activeCustomerId);
           return res;
         } catch (err) {
           return { ok: false, message: err.message };
@@ -845,6 +870,7 @@ export function LoyaltyProvider({ children }) {
     applyServerState(nextState);
   }, [storeSlug, applyServerState]);
 
+  const storeReady = loadedSlug === storeSlug;
   const isStaffForStore =
     Boolean(authSession?.token) && authSession?.storeSlug === storeSlug;
   const isOwnerForStore = isStaffForStore && authSession?.role === 'owner';
@@ -853,6 +879,7 @@ export function LoyaltyProvider({ children }) {
     () => ({
       state,
       storeSlug,
+      storeReady,
       backendOnline,
       storeNotFound,
       authSession,
@@ -895,6 +922,7 @@ export function LoyaltyProvider({ children }) {
     [
       state,
       storeSlug,
+      storeReady,
       backendOnline,
       storeNotFound,
       authSession,
