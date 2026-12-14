@@ -25,7 +25,7 @@ export const SEED_BUSINESS = {
   links: {
     google: 'https://g.page/r/example',
     instagram: 'https://instagram.com/example',
-    whatsapp: 'https://wa.me/910000000000',
+    whatsapp: 'https://wa.me/919898692598',
   },
   menu: [
     {

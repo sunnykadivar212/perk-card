@@ -19,7 +19,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'How do I test live cross-tab syncing in this demo?',
-    a: 'Open /app/stamps in one browser tab and /admin (PIN 1234) in a second tab. Press Stamp for Aarav Mehta in Admin and watch the stamp card animate live in the first tab.',
+    a: 'Open /app/stamps in one browser tab and /admin in a second tab. Press Stamp for Aarav Mehta in Admin and watch the stamp card animate live in the first tab.',
   },
   {
     q: 'Can I swap localStorage for a real backend later?',

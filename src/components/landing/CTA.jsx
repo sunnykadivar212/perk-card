@@ -16,7 +16,7 @@ export function CTA() {
             Ready to replace paper punch cards?
           </h2>
           <p className="mx-auto mt-3 max-w-xl text-sm text-white/85 sm:text-base">
-            Explore the Tea Post customer card or open the staff admin dashboard with demo PIN 1234.
+            Explore the Tea Post customer card or open the staff admin dashboard to test live counter stamping.
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link to="/app/stamps" className="w-full sm:w-auto">

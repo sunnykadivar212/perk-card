@@ -7,6 +7,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -19,7 +20,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { EditStoreModal } from '../components/superadmin/EditStoreModal';
 import { Button } from '../components/ui/Button';
+import { Tabs } from '../components/ui/Tabs';
 import { Toast } from '../components/ui/Toast';
 import { BRAND } from '../config/brand';
 import { api, getSuperAdminSession, setSuperAdminSession } from '../services/api';
@@ -144,6 +147,7 @@ export default function SuperAdmin() {
   const navigate = useNavigate();
   const [session, setSession] = useState(() => getSuperAdminSession());
   const [stores, setStores] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [summary, setSummary] = useState({
     totalStores: 0,
     activeStores: 0,
@@ -152,11 +156,16 @@ export default function SuperAdmin() {
     totalRedemptions: 0,
     estimatedMrr: 0,
   });
+  const [activeTab, setActiveTab] = useState('stores');
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [planFilter, setPlanFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [userQuery, setUserQuery] = useState('');
+  const [userStoreFilter, setUserStoreFilter] = useState('all');
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState(null);
+  const [confirmDeleteCustomerId, setConfirmDeleteCustomerId] = useState(null);
+  const [editingStore, setEditingStore] = useState(null);
   const [toast, setToast] = useState(null);
   const timerRef = useRef(null);
 
@@ -169,18 +178,22 @@ export default function SuperAdmin() {
     );
   }, []);
 
-  const loadStores = useCallback(async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.superAdminGetStores();
-      setStores(data.stores || []);
-      setSummary(data.summary || {});
+      const [storesData, customersData] = await Promise.all([
+        api.superAdminGetStores(),
+        api.superAdminGetCustomers(),
+      ]);
+      setStores(storesData.stores || []);
+      setSummary(storesData.summary || {});
+      setCustomers(customersData.customers || []);
     } catch (err) {
       if (err.status === 401) {
         setSuperAdminSession(null);
         setSession(null);
       } else {
-        showToast(err.message || 'Failed to load stores.', 'error');
+        showToast(err.message || 'Failed to load platform data.', 'error');
       }
     } finally {
       setLoading(false);
@@ -190,12 +203,12 @@ export default function SuperAdmin() {
   useEffect(() => {
     if (!session?.token) return undefined;
     let cancelled = false;
-    api
-      .superAdminGetStores()
-      .then((data) => {
+    Promise.all([api.superAdminGetStores(), api.superAdminGetCustomers()])
+      .then(([storesData, customersData]) => {
         if (cancelled) return;
-        setStores(data.stores || []);
-        setSummary(data.summary || {});
+        setStores(storesData.stores || []);
+        setSummary(storesData.summary || {});
+        setCustomers(customersData.customers || []);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -208,6 +221,16 @@ export default function SuperAdmin() {
       cancelled = true;
     };
   }, [session?.token]);
+
+  const ownerStoreCounts = useMemo(() => {
+    const map = new Map();
+    for (const s of stores) {
+      const key = (s.ownerEmail || '').toLowerCase();
+      if (!key) continue;
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [stores]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -225,6 +248,21 @@ export default function SuperAdmin() {
       );
     });
   }, [stores, query, planFilter, statusFilter]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    return customers.filter((c) => {
+      if (userStoreFilter !== 'all' && c.storeSlug !== userStoreFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        (c.normalizedPhone || '').includes(q) ||
+        c.storeName.toLowerCase().includes(q) ||
+        c.storeCode.toLowerCase().includes(q)
+      );
+    });
+  }, [customers, userQuery, userStoreFilter]);
 
   if (!session?.token) {
     return (
@@ -247,15 +285,40 @@ export default function SuperAdmin() {
     }
   };
 
+  const handleSaveStoreDetails = async (slug, payload) => {
+    const res = await api.superAdminUpdateStore(slug, payload);
+    setStores(res.stores || []);
+    setSummary(res.summary || {});
+    showToast(
+      payload.newPassword || payload.newPin
+        ? `Updated ${payload.name} & credentials.`
+        : `Saved changes for ${payload.name}.`
+    );
+  };
+
   const handleDeleteStore = async (slug) => {
     try {
       const res = await api.superAdminDeleteStore(slug);
       setStores(res.stores || []);
       setSummary(res.summary || {});
+      setCustomers((prev) => prev.filter((c) => c.storeSlug !== slug));
       setConfirmDeleteSlug(null);
       showToast(`Deleted store "${slug}".`);
     } catch (err) {
       showToast(err.message || 'Could not delete store.', 'error');
+    }
+  };
+
+  const handleDeleteCustomer = async (customerId, name) => {
+    try {
+      const res = await api.superAdminDeleteCustomer(customerId);
+      setCustomers(res.customers || []);
+      setStores(res.stores || []);
+      setSummary(res.summary || {});
+      setConfirmDeleteCustomerId(null);
+      showToast(`Removed user "${name}".`);
+    } catch (err) {
+      showToast(err.message || 'Could not remove user.', 'error');
     }
   };
 
@@ -325,7 +388,7 @@ export default function SuperAdmin() {
                 Site
               </Button>
             </Link>
-            <Button size="sm" variant="outline" onClick={loadStores} disabled={loading}>
+            <Button size="sm" variant="outline" onClick={loadData} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
@@ -376,8 +439,21 @@ export default function SuperAdmin() {
           })}
         </div>
 
-        {/* All Restaurants Table */}
-        <section className="rounded-3xl border border-line bg-card p-6 shadow-soft">
+        {/* Restaurants / All Users Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Tabs
+            tabs={[
+              { id: 'stores', label: `Restaurants (${stores.length})` },
+              { id: 'users', label: `All Users (${customers.length})` },
+            ]}
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            layoutId="superadmin-main-tab"
+          />
+        </div>
+
+        {activeTab === 'stores' ? (
+          <section className="rounded-3xl border border-line bg-card p-6 shadow-soft">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="font-display text-lg font-bold text-ink">
@@ -455,7 +531,14 @@ export default function SuperAdmin() {
                         </p>
                       </td>
                       <td className="py-3.5 px-3">
-                        <p className="text-xs font-semibold text-ink">{s.ownerName}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-xs font-semibold text-ink">{s.ownerName}</p>
+                          {(ownerStoreCounts.get((s.ownerEmail || '').toLowerCase()) || 1) > 1 && (
+                            <span className="rounded-full bg-brand-light px-2 py-0.5 text-[10px] font-bold text-brand-fg">
+                              {ownerStoreCounts.get((s.ownerEmail || '').toLowerCase())} stores
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-muted">{s.ownerEmail}</p>
                       </td>
                       <td className="py-3.5 px-3">
@@ -541,6 +624,14 @@ export default function SuperAdmin() {
                           </Link>
                           <Button
                             size="sm"
+                            variant="outline"
+                            onClick={() => setEditingStore(s)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
                             variant="secondary"
                             onClick={() => handleImpersonate(s.slug)}
                           >
@@ -581,7 +672,134 @@ export default function SuperAdmin() {
             </table>
           </div>
         </section>
+        ) : (
+          <section className="rounded-3xl border border-line bg-card p-6 shadow-soft">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <h2 className="font-display text-lg font-bold text-ink">
+                  All Loyalty Users Across Platform ({filteredUsers.length})
+                </h2>
+                <p className="text-xs text-muted">
+                  Search any customer by name, phone number, or restaurant across the entire network.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                  <input
+                    type="search"
+                    value={userQuery}
+                    onChange={(e) => setUserQuery(e.target.value)}
+                    placeholder="Search name, phone, store..."
+                    className="min-h-[40px] w-full rounded-xl border border-line bg-surface pl-9 pr-3 text-sm text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
+
+                <select
+                  value={userStoreFilter}
+                  onChange={(e) => setUserStoreFilter(e.target.value)}
+                  aria-label="Filter users by restaurant"
+                  className="min-h-[40px] rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink"
+                >
+                  <option value="all">All Restaurants</option>
+                  {stores.map((s) => (
+                    <option key={s.id} value={s.slug}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-wider text-muted">
+                    <th className="py-3 pr-4 font-semibold">User</th>
+                    <th className="py-3 px-3 font-semibold">Restaurant</th>
+                    <th className="py-3 px-3 font-semibold">Current Card</th>
+                    <th className="py-3 px-3 font-semibold">Activity</th>
+                    <th className="py-3 px-3 font-semibold">Joined</th>
+                    <th className="py-3 pl-3 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/60">
+                  {filteredUsers.map((c) => (
+                    <tr key={c.id} className="hover:bg-surface/60">
+                      <td className="py-3.5 pr-4">
+                        <p className="font-semibold text-ink">{c.name}</p>
+                        <p className="text-xs font-mono text-muted">{c.phone}</p>
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <p className="text-xs font-semibold text-ink">{c.storeName}</p>
+                        <p className="text-xs text-muted">
+                          <code className="font-mono text-ink/80">{c.storeCode}</code> · /s/{c.storeSlug}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-3 text-xs">
+                        <p className="font-semibold text-ink">
+                          {c.stamps} / {c.totalSlots} stamps
+                        </p>
+                        <p className="text-muted">Card #{c.cardCycle || 1}</p>
+                      </td>
+                      <td className="py-3.5 px-3 text-xs text-muted">
+                        <p className="font-semibold text-ink">
+                          {c.visits} visits · {c.totalStampsEarned} total stamps
+                        </p>
+                        <p>
+                          {c.cardsCompleted || 0} cards done · {c.redemptionCount || 0} rewards
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-3 text-xs text-muted">
+                        {c.joinedAt
+                          ? new Date(c.joinedAt).toLocaleDateString()
+                          : '—'}
+                      </td>
+                      <td className="py-3.5 pl-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {confirmDeleteCustomerId === c.id ? (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => handleDeleteCustomer(c.id, c.name)}
+                            >
+                              Confirm
+                            </Button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCustomerId(c.id)}
+                              aria-label={`Delete user ${c.name}`}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl text-muted hover:bg-red-500/15 hover:text-danger transition-colors"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredUsers.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-sm text-muted">
+                        No matching users found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </main>
+
+      <EditStoreModal
+        key={editingStore?.slug || 'closed'}
+        store={editingStore}
+        onClose={() => setEditingStore(null)}
+        onSave={handleSaveStoreDetails}
+      />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>

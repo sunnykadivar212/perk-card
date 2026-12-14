@@ -67,7 +67,7 @@ export function DemoSection() {
                     rel="noopener noreferrer"
                     className="font-semibold text-accent hover:underline inline-flex items-center gap-1"
                   >
-                    Open Admin (PIN 1234) <ExternalLink className="h-3 w-3" />
+                    Open Admin <ExternalLink className="h-3 w-3" />
                   </Link>
                 </div>
               </div>

@@ -104,12 +104,17 @@ export default function Home({ onNavigate }) {
             </div>
 
             <div className="min-w-0 flex-1">
-              <span className="inline-flex items-center gap-1 rounded-full bg-brand-light px-2.5 py-0.5 text-[11px] font-semibold text-brand-fg">
-                <Sparkles className="h-3 w-3" />
-                {progressPct}% complete
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full bg-brand-light px-2.5 py-0.5 text-[11px] font-semibold text-brand-fg">
+                  <Sparkles className="h-3 w-3" />
+                  {progressPct}% complete
+                </span>
+                <span className="truncate text-[11px] font-semibold text-accent">
+                  {business.name}
+                </span>
+              </div>
               <h2 className="mt-1.5 font-display text-base font-bold text-ink">
-                Hi {firstName}, ready for coffee?
+                Hi {firstName}, ready for {business.shortName || business.name}?
               </h2>
               <p className="mt-1 text-xs text-muted">
                 {nextReward

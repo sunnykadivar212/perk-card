@@ -1,15 +1,18 @@
 import {
   ArrowLeft,
+  Building2,
   ExternalLink,
   Lock,
   LogOut,
+  Plus,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AddStampPanel } from '../components/admin/AddStampPanel';
+import { AddStoreModal } from '../components/admin/AddStoreModal';
 import { BusinessSettings } from '../components/admin/BusinessSettings';
 import { CustomerTable } from '../components/admin/CustomerTable';
 import { PinGate } from '../components/admin/PinGate';
@@ -23,12 +26,16 @@ import { BRAND } from '../config/brand';
 import { useLoyalty } from '../hooks/useLoyalty';
 
 export default function Admin() {
+  const navigate = useNavigate();
   const {
     storeSlug,
     storeNotFound,
     backendOnline,
     isStaff,
     isOwner,
+    ownedStores,
+    maxLocations,
+    locationsUsed,
     business,
     rewards,
     customers,
@@ -38,6 +45,7 @@ export default function Admin() {
     loginWithPin,
     loginAsOwner,
     logoutStaff,
+    createOwnerStore,
     addStampForPhone,
     undoLastStamp,
     startNewCard,
@@ -60,11 +68,29 @@ export default function Admin() {
       : '';
 
   const [adminTab, setAdminTab] = useState('pos');
-  const [posPhone, setPosPhone] = useState(
-    () => customers[0]?.phone || '+91 98765 43210'
+  const [posPhoneState, setPosPhoneState] = useState({ slug: storeSlug, value: null });
+  const posPhone =
+    posPhoneState.slug === storeSlug && posPhoneState.value !== null
+      ? posPhoneState.value
+      : customers[0]?.phone || '+91 98765 43210';
+  const setPosPhone = useCallback(
+    (nextPhone) => setPosPhoneState({ slug: storeSlug, value: nextPhone }),
+    [storeSlug]
   );
+  const [addStoreOpen, setAddStoreOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const timerRef = useRef(null);
+
+  const goToStoreAdmin = useCallback(
+    (targetSlug) => {
+      if (!targetSlug || targetSlug === 'teapost') {
+        navigate('/admin');
+      } else {
+        navigate(`/s/${encodeURIComponent(targetSlug)}/admin`);
+      }
+    },
+    [navigate]
+  );
 
   const showToast = useCallback((message, type = 'success') => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -167,6 +193,35 @@ export default function Admin() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isOwner && backendOnline && (
+              <>
+                {ownedStores.length > 1 && (
+                  <div className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-2.5 py-1">
+                    <Building2 className="h-3.5 w-3.5 text-accent shrink-0" />
+                    <select
+                      value={storeSlug}
+                      onChange={(e) => goToStoreAdmin(e.target.value)}
+                      aria-label="Switch restaurant or café"
+                      className="bg-transparent text-xs font-semibold text-ink focus:outline-none max-w-[160px]"
+                    >
+                      {ownedStores.map((s) => (
+                        <option key={s.slug} value={s.slug} className="bg-card text-ink">
+                          {s.name} ({s.storeCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setAddStoreOpen(true)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Store
+                </Button>
+              </>
+            )}
             <Link to="/">
               <Button size="sm" variant="ghost">
                 <ArrowLeft className="h-4 w-4" />
@@ -204,7 +259,7 @@ export default function Admin() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+      <main key={storeSlug} className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
         <StatsRow customers={customers} redemptions={redemptions} />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -356,6 +411,22 @@ export default function Admin() {
           </span>
         </footer>
       </main>
+
+      {isOwner && (
+        <AddStoreModal
+          open={addStoreOpen}
+          locationsUsed={locationsUsed}
+          maxLocations={maxLocations}
+          onCreateStore={createOwnerStore}
+          onClose={(created) => {
+            setAddStoreOpen(false);
+            if (created?.storeSlug) {
+              showToast(`Created "${created.state?.business?.name || created.storeSlug}"!`);
+              goToStoreAdmin(created.storeSlug);
+            }
+          }}
+        />
+      )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>

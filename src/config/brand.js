@@ -7,7 +7,10 @@ export const BRAND = {
   subTagline:
     'Replace paper punch cards with a QR-powered digital stamp card. No app download needed — customers scan, collect stamps, and unlock rewards in seconds.',
   demoPin: '1234',
-  supportEmail: 'hello@perkcard.demo',
+  supportEmail: 'sunnykadivar0689@gmail.com',
+  supportPhone: '+91 98986 92598',
+  supportPhoneHref: 'tel:+919898692598',
+  whatsappUrl: 'https://wa.me/919898692598',
   colors: {
     brand: '#237A3B',
     brandDark: '#1B5D2D',

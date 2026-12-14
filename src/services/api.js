@@ -161,6 +161,9 @@ export function setAuthSession(session) {
   } catch {
     // Ignore storage failures
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('perkcard-auth-changed'));
+  }
 }
 
 export function getSuperAdminSession() {
@@ -401,6 +404,17 @@ export const api = {
     });
   },
 
+  async getOwnerStores() {
+    return request('/api/owner/stores');
+  },
+
+  async createOwnerStore(payload) {
+    return request('/api/owner/stores', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async downloadCustomersCsv(slug) {
     const session = getAuthSession();
     const res = await fetch(`/api/stores/${encodeURIComponent(slug)}/export.csv`, {
@@ -458,6 +472,17 @@ export const api = {
     return superAdminRequest('/api/superadmin/stores');
   },
 
+  async superAdminGetCustomers() {
+    return superAdminRequest('/api/superadmin/customers');
+  },
+
+  async superAdminDeleteCustomer(customerId) {
+    return superAdminRequest(
+      `/api/superadmin/customers/${encodeURIComponent(customerId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   async superAdminUpdateStore(slug, payload) {
     return superAdminRequest(`/api/superadmin/stores/${encodeURIComponent(slug)}`, {
       method: 'PATCH',
@@ -481,6 +506,10 @@ export const api = {
       role: res.role,
       storeSlug: res.storeSlug,
       email: res.email,
+      stores: res.stores || [],
+      maxLocations: res.maxLocations ?? 1,
+      locationsUsed: res.locationsUsed ?? 1,
+      highestPlan: res.highestPlan || 'growth',
     });
     return res;
   },

@@ -1,4 +1,4 @@
-import { ArrowLeft, KeyRound, Lock, Mail, Store, Unlock } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronRight, KeyRound, Lock, Mail, Store, Unlock } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
@@ -15,6 +15,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [storeCode, setStoreCode] = useState('TEAPOST-101');
   const [pin, setPin] = useState('');
+  const [ownerStores, setOwnerStores] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -32,7 +33,11 @@ export default function Login() {
     setLoading(true);
     try {
       const session = await loginAsOwner({ email, password });
-      goToStoreAdmin(session.storeSlug);
+      if (session.stores && session.stores.length > 1) {
+        setOwnerStores(session.stores);
+      } else {
+        goToStoreAdmin(session.storeSlug);
+      }
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
     } finally {
@@ -73,30 +78,59 @@ export default function Login() {
           </Link>
         </div>
 
-        <h1 className="font-display text-2xl font-bold text-ink text-center">
-          {BRAND.productName} Merchant Login
+        <h1 className="mt-2 font-display text-2xl font-bold text-ink text-center">
+          {ownerStores ? 'Choose a Location' : `${BRAND.productName} Merchant Login`}
         </h1>
         <p className="mt-1 text-center text-xs text-muted">
-          Sign in as Store Owner for full controls or unlock Counter POS with your Staff PIN.
+          {ownerStores
+            ? `You have ${ownerStores.length} restaurants & cafés under ${email}. Pick one to manage.`
+            : 'Sign in as Store Owner for full controls or unlock Counter POS with your Staff PIN.'}
         </p>
 
-        <div className="mt-5">
-          <Tabs
-            tabs={[
-              { id: 'owner', label: 'Owner Login' },
-              { id: 'cashier', label: 'Cashier PIN' },
-            ]}
-            activeTab={mode}
-            onChange={(next) => {
-              setMode(next);
-              setError('');
-            }}
-            variant="segmented"
-            layoutId="merchant-login-tab"
-          />
-        </div>
+        {ownerStores ? (
+          <div className="mt-5 space-y-2.5">
+            {ownerStores.map((s) => (
+              <button
+                key={s.slug}
+                type="button"
+                onClick={() => goToStoreAdmin(s.slug)}
+                className="flex w-full items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-3.5 text-left transition-colors hover:border-accent hover:bg-brand-light/30"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-light text-brand-fg">
+                    <Building2 className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-ink">{s.name}</p>
+                    <p className="truncate text-xs text-muted">
+                      <code className="font-mono text-ink/80">{s.storeCode}</code>
+                      {s.address ? ` · ${s.address}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted" />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <>
+            <div className="mt-5">
+              <Tabs
+                tabs={[
+                  { id: 'owner', label: 'Owner Login' },
+                  { id: 'cashier', label: 'Cashier PIN' },
+                ]}
+                activeTab={mode}
+                onChange={(next) => {
+                  setMode(next);
+                  setError('');
+                }}
+                variant="segmented"
+                layoutId="merchant-login-tab"
+              />
+            </div>
 
-        {mode === 'owner' ? (
+            {mode === 'owner' ? (
           <form onSubmit={handleOwnerLogin} className="mt-5 space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-ink mb-1">
@@ -203,6 +237,8 @@ export default function Login() {
               {loading ? 'Unlocking...' : 'Open Counter POS'}
             </Button>
           </form>
+        )}
+          </>
         )}
 
         <div className="mt-5 border-t border-line pt-4 text-center">

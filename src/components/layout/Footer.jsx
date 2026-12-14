@@ -1,4 +1,4 @@
-import { Mail, MessageCircle, QrCode } from 'lucide-react';
+import { Mail, MessageCircle, Phone, QrCode } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { BRAND } from '../../config/brand';
 import { InstagramIcon } from '../ui/SocialIcons';
@@ -22,9 +22,34 @@ export function Footer() {
             <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted">
               Digital loyalty stamp cards built for neighborhood cafés, salons, and local shops. Replace paper punch cards in five minutes.
             </p>
-            <p className="mt-3 text-xs text-muted">
-              Demo security notice: Business Admin PIN (<code className="rounded bg-surface px-1.5 py-0.5 font-mono text-ink">{BRAND.demoPin}</code>) is for interactive demonstration only.
-            </p>
+            <div className="mt-4 space-y-1.5 text-xs text-muted">
+              <p className="font-semibold text-ink">Contact &amp; Help</p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <a
+                  href={`mailto:${BRAND.supportEmail}`}
+                  className="inline-flex items-center gap-1.5 hover:text-accent transition-colors"
+                >
+                  <Mail className="h-3.5 w-3.5 text-accent" />
+                  {BRAND.supportEmail}
+                </a>
+                <a
+                  href={BRAND.supportPhoneHref}
+                  className="inline-flex items-center gap-1.5 hover:text-accent transition-colors"
+                >
+                  <Phone className="h-3.5 w-3.5 text-accent" />
+                  {BRAND.supportPhone}
+                </a>
+                <a
+                  href={BRAND.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 hover:text-success transition-colors"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-success" />
+                  WhatsApp Help
+                </a>
+              </div>
+            </div>
           </div>
 
           <div>
@@ -73,7 +98,7 @@ export function Footer() {
               </li>
               <li>
                 <Link to="/admin" className="hover:text-brand transition-colors">
-                  Owner Admin (PIN {BRAND.demoPin})
+                  Owner Admin Dashboard
                 </Link>
               </li>
             </ul>
@@ -95,7 +120,14 @@ export function Footer() {
               <InstagramIcon className="h-4 w-4" />
             </a>
             <a
-              href="https://wa.me/910000000000"
+              href={BRAND.supportPhoneHref}
+              aria-label="Call support"
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-line text-muted hover:border-accent hover:text-accent transition-colors"
+            >
+              <Phone className="h-4 w-4" />
+            </a>
+            <a
+              href={BRAND.whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="WhatsApp"

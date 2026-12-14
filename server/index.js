@@ -11,9 +11,15 @@ import {
   verifySecret,
 } from './auth.js';
 import {
+  createStoreWithDefaults,
   db,
+  ensureOwnerRecord,
+  getAllCustomersOverview,
   getAllStoresOverview,
   getCustomerWallet,
+  getOwnerByEmail,
+  getOwnerById,
+  getOwnerStoresOverview,
   getStoreBySlug,
   getStoreState,
   initDatabase,
@@ -70,14 +76,6 @@ function formatPhoneDisplay(phone = '') {
   return raw;
 }
 
-function slugify(name = '') {
-  return String(name)
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'store';
-}
-
 function isRewardExpired(expiry) {
   if (!expiry) return false;
   const end = expiry.includes('T')
@@ -116,8 +114,8 @@ function getSession(req) {
   if (!token) return null;
   const row = db
     .prepare(
-      `SELECT s.token, s.store_id AS storeId, s.role, s.email, s.expires_at AS expiresAt,
-              st.slug AS storeSlug
+      `SELECT s.token, s.store_id AS storeId, s.owner_id AS ownerId, s.role, s.email, s.expires_at AS expiresAt,
+              st.slug AS storeSlug, st.owner_id AS storeOwnerId, st.owner_email AS storeOwnerEmail
        FROM sessions s
        JOIN stores st ON st.id = s.store_id
        WHERE s.token = ?`
@@ -131,18 +129,59 @@ function getSession(req) {
   return row;
 }
 
+function storeBelongsToOwnerSession(store, session) {
+  if (!store || !session || session.role !== 'owner') return false;
+  if (session.ownerId && store.owner_id && store.owner_id === session.ownerId) {
+    return true;
+  }
+  if (
+    session.email &&
+    store.owner_email &&
+    store.owner_email.toLowerCase() === session.email.toLowerCase()
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function requireStaff(req, slug, ownerOnly = false) {
   const session = getSession(req);
-  if (!session || session.storeSlug !== slug) {
+  if (!session) {
     throw Object.assign(new Error('Staff authentication required.'), { status: 401 });
   }
-  if (ownerOnly && session.role !== 'owner') {
+  if (session.role === 'owner') {
+    const targetStore = getStoreBySlug(slug);
+    if (!storeBelongsToOwnerSession(targetStore, session)) {
+      throw Object.assign(new Error('Staff authentication required.'), { status: 401 });
+    }
+    return session;
+  }
+  if (ownerOnly) {
     throw Object.assign(
       new Error('Owner login required for this action.'),
       { status: 403 }
     );
   }
+  if (session.storeSlug !== slug) {
+    throw Object.assign(new Error('Staff authentication required.'), { status: 401 });
+  }
   return session;
+}
+
+function requireOwner(req) {
+  const session = getSession(req);
+  if (!session) {
+    throw Object.assign(new Error('Owner authentication required.'), { status: 401 });
+  }
+  if (session.role !== 'owner') {
+    throw Object.assign(new Error('Owner login required for this action.'), { status: 403 });
+  }
+  const owner =
+    getOwnerById(session.ownerId) || getOwnerByEmail(session.email);
+  if (!owner) {
+    throw Object.assign(new Error('Owner account not found.'), { status: 401 });
+  }
+  return { session, owner };
 }
 
 function getSuperAdminSession(req) {
@@ -313,99 +352,56 @@ const server = createServer(async (req, res) => {
         });
       }
 
-      const existingEmail = db
-        .prepare('SELECT id FROM stores WHERE owner_email = ?')
-        .get(email);
-      if (existingEmail) {
+      const existingOwner =
+        getOwnerByEmail(email) ||
+        db.prepare('SELECT id FROM stores WHERE LOWER(owner_email) = ?').get(email);
+      if (existingOwner) {
         return sendJson(res, 409, {
           ok: false,
-          message: 'An account with this email already exists. Please sign in.',
+          message:
+            'An account with this email already exists. Sign in to add another restaurant or café from your dashboard.',
         });
       }
 
-      let baseSlug = slugify(businessName);
-      let slug = baseSlug;
-      let counter = 2;
-      while (getStoreBySlug(slug)) {
-        slug = `${baseSlug}-${counter}`;
-        counter += 1;
-      }
+      const owner = ensureOwnerRecord({
+        email,
+        name: ownerName,
+        passwordHash: hashSecret(password),
+      });
 
-      const storeId = slug;
-      const codePrefix =
-        slug.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 6) || 'STORE';
-      const storeCode = `${codePrefix}-${Math.floor(100 + Math.random() * 899)}`;
-      const now = new Date().toISOString();
-
-      db.prepare(`
-        INSERT INTO stores (
-          id, slug, name, short_name, logo, address, store_code,
-          total_slots, amount_per_stamp, self_scan_cooldown_minutes,
-          staff_pin_hash, plan, billing_cycle, owner_email, owner_name,
-          owner_password_hash, links_json, menu_json, theme_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        storeId,
-        slug,
+      const createdStore = createStoreWithDefaults({
+        owner,
         businessName,
-        businessName.slice(0, 18),
-        '/logo.svg',
-        address || 'Main Street',
-        storeCode,
-        Number(body.totalSlots) || 10,
-        Number(body.amountPerStamp ?? 200),
-        60,
-        hashSecret(pin),
+        address,
+        totalSlots: body.totalSlots,
+        amountPerStamp: body.amountPerStamp,
+        pinHash: hashSecret(pin),
         plan,
         billingCycle,
-        email,
-        ownerName,
-        hashSecret(password),
-        JSON.stringify(SEED_BUSINESS.links),
-        JSON.stringify(SEED_BUSINESS.menu.slice(0, 4)),
-        JSON.stringify(body.theme || SEED_BUSINESS.theme),
-        now
-      );
-
-      // Seed default rewards respecting plan limits (1 for Free Trial, 2 otherwise)
-      const insertReward = db.prepare(
-        'INSERT INTO rewards (id, store_id, stamps_required, label, title, color, expiry) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      );
-      if (plan !== 'trial') {
-        insertReward.run(
-          `r-${Date.now()}-1`,
-          storeId,
-          5,
-          '15% OFF',
-          `Get 15% OFF on your 5th visit at ${businessName}`,
-          'brand',
-          '2027-12-31'
-        );
-      }
-      insertReward.run(
-        `r-${Date.now()}-2`,
-        storeId,
-        Number(body.totalSlots) || 10,
-        'FREE TREAT',
-        `Get a Free Treat on your ${Number(body.totalSlots) || 10}th visit`,
-        'amber',
-        '2027-12-31'
-      );
+        theme: body.theme,
+      });
 
       const token = createSessionToken();
       const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
       db.prepare(
-        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(token, storeId, 'owner', email, expiresAt);
+        'INSERT INTO sessions (token, store_id, owner_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(token, createdStore.id, owner.id, 'owner', email, expiresAt);
+
+      const overview = getOwnerStoresOverview({
+        ownerId: owner.id,
+        ownerEmail: owner.email,
+      });
 
       return sendJson(res, 201, {
         ok: true,
         token,
         role: 'owner',
-        storeSlug: slug,
-        storeCode,
-        email,
-        state: getStoreState(slug),
+        storeSlug: createdStore.slug,
+        storeCode: createdStore.store_code,
+        email: owner.email,
+        ownerName: owner.name,
+        ...overview,
+        state: getStoreState(createdStore.slug),
       });
     }
 
@@ -416,33 +412,66 @@ const server = createServer(async (req, res) => {
       const password = String(body.password || '');
       const storeSlug = body.storeSlug ? String(body.storeSlug).trim() : null;
 
-      const store = storeSlug
-        ? db
-            .prepare('SELECT * FROM stores WHERE slug = ? AND owner_email = ?')
-            .get(storeSlug, email)
-        : db.prepare('SELECT * FROM stores WHERE owner_email = ?').get(email);
+      const owner = getOwnerByEmail(email);
+      let candidateStores = [];
 
-      if (!store || !verifySecret(password, store.owner_password_hash)) {
+      if (storeSlug) {
+        const matched = db
+          .prepare(
+            "SELECT * FROM stores WHERE slug = ? AND (LOWER(owner_email) = ? OR (? != '' AND owner_id = ?))"
+          )
+          .get(storeSlug, email, owner?.id || '', owner?.id || '');
+        if (matched) candidateStores = [matched];
+      } else {
+        candidateStores = db
+          .prepare(
+            `SELECT * FROM stores
+             WHERE (? != '' AND owner_id = ?) OR LOWER(owner_email) = ?
+             ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at ASC`
+          )
+          .all(owner?.id || '', owner?.id || '', email);
+      }
+
+      const primaryStore = candidateStores[0] || null;
+      const passwordHash = owner?.password_hash || primaryStore?.owner_password_hash;
+
+      if (!primaryStore || !verifySecret(password, passwordHash)) {
         return sendJson(res, 401, {
           ok: false,
           message: 'Invalid owner email or password.',
         });
       }
-      assertStoreActive(store);
+      assertStoreActive(primaryStore);
+
+      const resolvedOwner =
+        owner ||
+        ensureOwnerRecord({
+          email: primaryStore.owner_email,
+          name: primaryStore.owner_name,
+          passwordHash: primaryStore.owner_password_hash,
+          createdAt: primaryStore.created_at,
+        });
 
       const token = createSessionToken();
       const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
       db.prepare(
-        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(token, store.id, 'owner', store.owner_email, expiresAt);
+        'INSERT INTO sessions (token, store_id, owner_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(token, primaryStore.id, resolvedOwner.id, 'owner', resolvedOwner.email, expiresAt);
+
+      const overview = getOwnerStoresOverview({
+        ownerId: resolvedOwner.id,
+        ownerEmail: resolvedOwner.email,
+      });
 
       return sendJson(res, 200, {
         ok: true,
         token,
         role: 'owner',
-        storeSlug: store.slug,
-        businessName: store.name,
-        email: store.owner_email,
+        storeSlug: primaryStore.slug,
+        businessName: primaryStore.name,
+        email: resolvedOwner.email,
+        ownerName: resolvedOwner.name,
+        ...overview,
       });
     }
 
@@ -491,6 +520,19 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/auth/me') {
       const session = getSession(req);
       if (!session) return sendJson(res, 401, { ok: false });
+      if (session.role === 'owner') {
+        const overview = getOwnerStoresOverview({
+          ownerId: session.ownerId,
+          ownerEmail: session.email,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          role: 'owner',
+          storeSlug: session.storeSlug,
+          email: session.email,
+          ...overview,
+        });
+      }
       return sendJson(res, 200, {
         ok: true,
         role: session.role,
@@ -507,6 +549,97 @@ const server = createServer(async (req, res) => {
         db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
       }
       return sendJson(res, 200, { ok: true });
+    }
+
+    // OWNER MULTI-STORE ROUTES
+    if (req.method === 'GET' && pathname === '/api/owner/stores') {
+      const { owner } = requireOwner(req);
+      return sendJson(res, 200, {
+        ok: true,
+        ...getOwnerStoresOverview({ ownerId: owner.id, ownerEmail: owner.email }),
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/owner/stores') {
+      const { owner } = requireOwner(req);
+      const body = await readBody(req);
+      const businessName = String(body.businessName || '').trim();
+      const shortName = String(body.shortName || '').trim();
+      const address = String(body.address || '').trim();
+      const pin = String(body.pin || '1234').trim();
+
+      if (!businessName) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Restaurant or café name is required.',
+        });
+      }
+      if (pin.length < 4 || pin.length > 8) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Staff PIN must be 4–8 characters.',
+        });
+      }
+
+      let overview = getOwnerStoresOverview({
+        ownerId: owner.id,
+        ownerEmail: owner.email,
+      });
+
+      if (body.upgradeToPro === true && overview.maxLocations < PLAN_LIMITS.pro.maxLocations) {
+        db.prepare(
+          `UPDATE stores SET plan = 'pro'
+           WHERE (? != '' AND owner_id = ?) OR LOWER(owner_email) = ?`
+        ).run(owner.id, owner.id, owner.email.toLowerCase());
+        for (const s of overview.stores) {
+          broadcastStoreUpdate(s.slug, 'plan-updated');
+        }
+        overview = getOwnerStoresOverview({
+          ownerId: owner.id,
+          ownerEmail: owner.email,
+        });
+      }
+
+      if (overview.locationsUsed >= overview.maxLocations) {
+        const canUpgrade = overview.maxLocations < PLAN_LIMITS.pro.maxLocations;
+        return sendJson(res, 403, {
+          ok: false,
+          upgradeRequired: canUpgrade,
+          message: canUpgrade
+            ? 'Your current plan allows 1 location. Upgrade to Pro to manage up to 5 restaurants & cafés.'
+            : `You have reached the ${PLAN_LIMITS.pro.name} plan limit of ${overview.maxLocations} locations.`,
+        });
+      }
+
+      const inheritedPlan =
+        overview.highestPlan === 'pro' ? 'pro' : overview.stores[0]?.plan || 'pro';
+      const inheritedBilling = overview.stores[0]?.billingCycle || 'yearly';
+
+      const createdStore = createStoreWithDefaults({
+        owner,
+        businessName,
+        shortName,
+        address,
+        totalSlots: body.totalSlots ?? 10,
+        amountPerStamp: body.amountPerStamp ?? 200,
+        pinHash: hashSecret(pin),
+        plan: inheritedPlan,
+        billingCycle: inheritedBilling,
+        theme: body.theme,
+      });
+
+      const updatedOverview = getOwnerStoresOverview({
+        ownerId: owner.id,
+        ownerEmail: owner.email,
+      });
+
+      return sendJson(res, 201, {
+        ok: true,
+        storeSlug: createdStore.slug,
+        storeCode: createdStore.store_code,
+        ...updatedOverview,
+        state: getStoreState(createdStore.slug),
+      });
     }
 
     // SUPER ADMIN ROUTES
@@ -569,14 +702,26 @@ const server = createServer(async (req, res) => {
       const token = createSessionToken();
       const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
       db.prepare(
-        'INSERT INTO sessions (token, store_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(token, targetStore.id, 'owner', targetStore.owner_email, expiresAt);
+        'INSERT INTO sessions (token, store_id, owner_id, role, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(
+        token,
+        targetStore.id,
+        targetStore.owner_id || null,
+        'owner',
+        targetStore.owner_email,
+        expiresAt
+      );
+      const overview = getOwnerStoresOverview({
+        ownerId: targetStore.owner_id,
+        ownerEmail: targetStore.owner_email,
+      });
       return sendJson(res, 200, {
         ok: true,
         token,
         role: 'owner',
         storeSlug: targetStore.slug,
         email: targetStore.owner_email,
+        ...overview,
       });
     }
 
@@ -601,9 +746,170 @@ const server = createServer(async (req, res) => {
             ? body.status
             : targetStore.status || 'active';
 
+        const nextName =
+          body.name !== undefined ? String(body.name).trim() : targetStore.name;
+        if (!nextName) {
+          return sendJson(res, 400, { ok: false, message: 'Store name is required.' });
+        }
+
+        const nextShortName =
+          body.shortName !== undefined
+            ? String(body.shortName).trim() || nextName.slice(0, 18)
+            : targetStore.short_name;
+
+        const nextAddress =
+          body.address !== undefined ? String(body.address).trim() : targetStore.address;
+
+        const nextStoreCode =
+          body.storeCode !== undefined
+            ? String(body.storeCode).trim().toUpperCase()
+            : targetStore.store_code;
+        if (!nextStoreCode) {
+          return sendJson(res, 400, { ok: false, message: 'Store code is required.' });
+        }
+        if (nextStoreCode !== targetStore.store_code) {
+          const codeTaken = db
+            .prepare('SELECT id FROM stores WHERE store_code = ? AND id != ?')
+            .get(nextStoreCode, targetStore.id);
+          if (codeTaken) {
+            return sendJson(res, 409, {
+              ok: false,
+              message: `Store code "${nextStoreCode}" is already used by another store.`,
+            });
+          }
+        }
+
+        const nextOwnerName =
+          body.ownerName !== undefined
+            ? String(body.ownerName).trim() || 'Owner'
+            : targetStore.owner_name;
+
+        const nextOwnerEmail =
+          body.ownerEmail !== undefined
+            ? String(body.ownerEmail).trim().toLowerCase()
+            : targetStore.owner_email;
+        if (!nextOwnerEmail || !nextOwnerEmail.includes('@')) {
+          return sendJson(res, 400, { ok: false, message: 'Valid owner email is required.' });
+        }
+
+        const nextSlots =
+          body.totalSlots !== undefined
+            ? Math.min(30, Math.max(4, Number(body.totalSlots) || 15))
+            : targetStore.total_slots;
+        const nextAmountPerStamp =
+          body.amountPerStamp !== undefined
+            ? Math.max(0, Number(body.amountPerStamp) || 0)
+            : targetStore.amount_per_stamp;
+        const nextCooldown =
+          body.selfScanCooldownMinutes !== undefined
+            ? Math.max(0, Number(body.selfScanCooldownMinutes) || 0)
+            : targetStore.self_scan_cooldown_minutes;
+
+        let nextPasswordHash = targetStore.owner_password_hash;
+        const hasNewPassword =
+          body.newPassword !== undefined && String(body.newPassword) !== '';
+        if (hasNewPassword) {
+          const pwd = String(body.newPassword);
+          if (pwd.length < 6) {
+            return sendJson(res, 400, {
+              ok: false,
+              message: 'New owner password must be at least 6 characters.',
+            });
+          }
+          nextPasswordHash = hashSecret(pwd);
+        }
+
+        let nextPinHash = targetStore.staff_pin_hash;
+        if (body.newPin !== undefined && String(body.newPin).trim() !== '') {
+          const pin = String(body.newPin).trim();
+          if (pin.length < 4 || pin.length > 8) {
+            return sendJson(res, 400, {
+              ok: false,
+              message: 'New staff PIN must be 4–8 characters.',
+            });
+          }
+          nextPinHash = hashSecret(pin);
+        }
+
+        // Resolve/sync owners record (supports assigning multiple stores to one owner email)
+        let nextOwnerId = targetStore.owner_id;
+        let resolvedOwnerName = nextOwnerName;
+        if (nextOwnerEmail !== targetStore.owner_email.toLowerCase()) {
+          const targetOwner = getOwnerByEmail(nextOwnerEmail);
+          if (targetOwner) {
+            nextOwnerId = targetOwner.id;
+            if (!hasNewPassword) {
+              nextPasswordHash = targetOwner.password_hash;
+            }
+            if (body.ownerName === undefined) {
+              resolvedOwnerName = targetOwner.name;
+            }
+          } else {
+            const oldOwnerStoreCount = targetStore.owner_id
+              ? db
+                  .prepare('SELECT COUNT(*) AS cnt FROM stores WHERE owner_id = ?')
+                  .get(targetStore.owner_id)?.cnt || 0
+              : 0;
+            if (targetStore.owner_id && oldOwnerStoreCount <= 1) {
+              db.prepare('UPDATE owners SET email = ?, name = ? WHERE id = ?').run(
+                nextOwnerEmail,
+                resolvedOwnerName,
+                targetStore.owner_id
+              );
+              nextOwnerId = targetStore.owner_id;
+            } else {
+              const createdOwner = ensureOwnerRecord({
+                email: nextOwnerEmail,
+                name: resolvedOwnerName,
+                passwordHash: nextPasswordHash,
+              });
+              nextOwnerId = createdOwner.id;
+            }
+          }
+        }
+
+        if (nextOwnerId && hasNewPassword) {
+          db.prepare('UPDATE owners SET password_hash = ? WHERE id = ?').run(
+            nextPasswordHash,
+            nextOwnerId
+          );
+          db.prepare('UPDATE stores SET owner_password_hash = ? WHERE owner_id = ?').run(
+            nextPasswordHash,
+            nextOwnerId
+          );
+        } else if (nextOwnerId && body.ownerName !== undefined) {
+          db.prepare('UPDATE owners SET name = ? WHERE id = ?').run(
+            resolvedOwnerName,
+            nextOwnerId
+          );
+        }
+
         db.prepare(
-          'UPDATE stores SET plan = ?, billing_cycle = ?, status = ? WHERE id = ?'
-        ).run(nextPlan, nextBilling, nextStatus, targetStore.id);
+          `UPDATE stores
+           SET name = ?, short_name = ?, address = ?, store_code = ?,
+               total_slots = ?, amount_per_stamp = ?, self_scan_cooldown_minutes = ?,
+               plan = ?, billing_cycle = ?, status = ?,
+               owner_id = ?, owner_name = ?, owner_email = ?,
+               owner_password_hash = ?, staff_pin_hash = ?
+           WHERE id = ?`
+        ).run(
+          nextName,
+          nextShortName,
+          nextAddress,
+          nextStoreCode,
+          nextSlots,
+          nextAmountPerStamp,
+          nextCooldown,
+          nextPlan,
+          nextBilling,
+          nextStatus,
+          nextOwnerId,
+          resolvedOwnerName,
+          nextOwnerEmail,
+          nextPasswordHash,
+          nextPinHash,
+          targetStore.id
+        );
 
         broadcastStoreUpdate(targetSlug, 'superadmin-update');
         return sendJson(res, 200, { ok: true, ...getAllStoresOverview() });
@@ -617,8 +923,45 @@ const server = createServer(async (req, res) => {
           });
         }
         db.prepare('DELETE FROM stores WHERE id = ?').run(targetStore.id);
+        if (targetStore.owner_id) {
+          const remaining = db
+            .prepare('SELECT COUNT(*) AS cnt FROM stores WHERE owner_id = ?')
+            .get(targetStore.owner_id)?.cnt;
+          if (!remaining) {
+            db.prepare('DELETE FROM owners WHERE id = ?').run(targetStore.owner_id);
+          }
+        }
         return sendJson(res, 200, { ok: true, ...getAllStoresOverview() });
       }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/superadmin/customers') {
+      requireSuperAdmin(req);
+      return sendJson(res, 200, { ok: true, customers: getAllCustomersOverview() });
+    }
+
+    const superCustomerMatch = pathname.match(/^\/api\/superadmin\/customers\/([^/]+)$/);
+    if (req.method === 'DELETE' && superCustomerMatch) {
+      requireSuperAdmin(req);
+      const customerId = decodeURIComponent(superCustomerMatch[1]);
+      const customerRow = db
+        .prepare(
+          `SELECT c.id, s.slug AS storeSlug
+           FROM customers c
+           JOIN stores s ON s.id = c.store_id
+           WHERE c.id = ?`
+        )
+        .get(customerId);
+      if (!customerRow) {
+        return sendJson(res, 404, { ok: false, message: 'Customer not found.' });
+      }
+      db.prepare('DELETE FROM customers WHERE id = ?').run(customerRow.id);
+      broadcastStoreUpdate(customerRow.storeSlug, 'superadmin-customer-deleted');
+      return sendJson(res, 200, {
+        ok: true,
+        customers: getAllCustomersOverview(),
+        ...getAllStoresOverview(),
+      });
     }
 
     // Customer Multi-Store Wallet lookup by phone
@@ -644,9 +987,9 @@ const server = createServer(async (req, res) => {
     // SSE stream for real-time updates
     if (req.method === 'GET' && subPath === '/events') {
       res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no',
         'Access-Control-Allow-Origin': '*',
       });
       res.write(`event: connected\ndata: ${JSON.stringify({ slug })}\n\n`);

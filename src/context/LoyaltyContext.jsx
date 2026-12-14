@@ -151,6 +151,13 @@ export function LoyaltyProvider({ children }) {
     };
   }, [backendOnline, customer?.phone, state.updatedAt]);
 
+  // Sync authSession whenever sessionStorage changes (e.g. SuperAdmin impersonate or logout)
+  useEffect(() => {
+    const syncAuth = () => setAuthState(getAuthSession());
+    window.addEventListener('perkcard-auth-changed', syncAuth);
+    return () => window.removeEventListener('perkcard-auth-changed', syncAuth);
+  }, []);
+
   // Verify existing auth token against backend
   useEffect(() => {
     const current = getAuthSession();
@@ -159,7 +166,20 @@ export function LoyaltyProvider({ children }) {
       .checkAuth()
       .then((res) => {
         if (res?.ok) {
-          const next = { ...current, role: res.role, storeSlug: res.storeSlug, email: res.email };
+          const next = {
+            ...current,
+            role: res.role,
+            storeSlug: res.storeSlug,
+            email: res.email,
+            ...(res.role === 'owner'
+              ? {
+                  stores: res.stores || current.stores || [],
+                  maxLocations: res.maxLocations ?? current.maxLocations ?? 1,
+                  locationsUsed: res.locationsUsed ?? current.locationsUsed ?? 1,
+                  highestPlan: res.highestPlan || current.highestPlan || 'growth',
+                }
+              : {}),
+          };
           setAuthSession(next);
           setAuthState(next);
         }
@@ -271,6 +291,10 @@ export function LoyaltyProvider({ children }) {
       role: res.role,
       storeSlug: res.storeSlug,
       email: res.email,
+      stores: res.stores || [],
+      maxLocations: res.maxLocations ?? 1,
+      locationsUsed: res.locationsUsed ?? 1,
+      highestPlan: res.highestPlan || 'growth',
     };
     setAuthSession(session);
     setAuthState(session);
@@ -337,12 +361,57 @@ export function LoyaltyProvider({ children }) {
         storeSlug: res.storeSlug,
         businessName: res.businessName,
         email: res.email,
+        stores: res.stores || [],
+        maxLocations: res.maxLocations ?? 1,
+        locationsUsed: res.locationsUsed ?? 1,
+        highestPlan: res.highestPlan || 'growth',
       };
       setAuthSession(session);
       setAuthState(session);
       return session;
     },
     [backendOnline, storeSlug]
+  );
+
+  const refreshOwnedStores = useCallback(async () => {
+    const current = getAuthSession();
+    if (!backendOnline || !current?.token || current.role !== 'owner') {
+      return null;
+    }
+    const res = await api.getOwnerStores();
+    const next = {
+      ...current,
+      stores: res.stores || [],
+      maxLocations: res.maxLocations ?? 1,
+      locationsUsed: res.locationsUsed ?? 1,
+      highestPlan: res.highestPlan || 'growth',
+    };
+    setAuthSession(next);
+    setAuthState(next);
+    return res;
+  }, [backendOnline]);
+
+  const createOwnerStore = useCallback(
+    async (payload) => {
+      if (!backendOnline) {
+        throw new Error('Adding multiple restaurants or cafés requires the backend server.');
+      }
+      const res = await api.createOwnerStore(payload);
+      const current = getAuthSession();
+      if (current?.token) {
+        const next = {
+          ...current,
+          stores: res.stores || [],
+          maxLocations: res.maxLocations ?? current.maxLocations ?? 1,
+          locationsUsed: res.locationsUsed ?? current.locationsUsed ?? 1,
+          highestPlan: res.highestPlan || current.highestPlan || 'pro',
+        };
+        setAuthSession(next);
+        setAuthState(next);
+      }
+      return res;
+    },
+    [backendOnline]
   );
 
   const logoutStaff = useCallback(async () => {
@@ -790,6 +859,7 @@ export function LoyaltyProvider({ children }) {
         try {
           const res = await api.updateSettingsOwner(storeSlug, patch);
           applyServerState(res.state);
+          refreshOwnedStores().catch(() => {});
           return { ok: true };
         } catch (err) {
           return { ok: false, message: err.message };
@@ -798,7 +868,7 @@ export function LoyaltyProvider({ children }) {
       dispatch({ type: ACTIONS.UPDATE_BUSINESS_SETTINGS, payload: patch });
       return { ok: true };
     },
-    [backendOnline, storeSlug, applyServerState]
+    [backendOnline, storeSlug, applyServerState, refreshOwnedStores]
   );
 
   const addMenuItem = useCallback(
@@ -841,6 +911,7 @@ export function LoyaltyProvider({ children }) {
         try {
           const res = await api.updatePlanOwner(storeSlug, { plan, billingCycle });
           applyServerState(res.state);
+          refreshOwnedStores().catch(() => {});
           return { ok: true };
         } catch (err) {
           return { ok: false, message: err.message };
@@ -848,7 +919,7 @@ export function LoyaltyProvider({ children }) {
       }
       return { ok: false, message: 'Plan changes require backend connection.' };
     },
-    [backendOnline, storeSlug, applyServerState]
+    [backendOnline, storeSlug, applyServerState, refreshOwnedStores]
   );
 
   const downloadCsv = useCallback(async () => {
@@ -871,9 +942,20 @@ export function LoyaltyProvider({ children }) {
   }, [storeSlug, applyServerState]);
 
   const storeReady = loadedSlug === storeSlug;
+  const ownedStores = useMemo(
+    () => (authSession?.role === 'owner' ? authSession?.stores || [] : []),
+    [authSession]
+  );
+  const ownerOwnsStore =
+    authSession?.role === 'owner' &&
+    (authSession?.storeSlug === storeSlug ||
+      ownedStores.some((s) => s.slug === storeSlug));
+  const isOwnerForStore = Boolean(authSession?.token) && ownerOwnsStore;
   const isStaffForStore =
-    Boolean(authSession?.token) && authSession?.storeSlug === storeSlug;
-  const isOwnerForStore = isStaffForStore && authSession?.role === 'owner';
+    isOwnerForStore ||
+    (Boolean(authSession?.token) && authSession?.storeSlug === storeSlug);
+  const maxLocations = authSession?.maxLocations ?? 1;
+  const locationsUsed = ownedStores.length || (isOwnerForStore ? 1 : 0);
 
   const value = useMemo(
     () => ({
@@ -885,6 +967,9 @@ export function LoyaltyProvider({ children }) {
       authSession,
       isStaff: isStaffForStore,
       isOwner: isOwnerForStore,
+      ownedStores,
+      maxLocations,
+      locationsUsed,
       business: state.business,
       rewards: state.rewards,
       customers: state.customers,
@@ -897,6 +982,8 @@ export function LoyaltyProvider({ children }) {
       loginWithPin,
       loginAsOwner,
       logoutStaff,
+      refreshOwnedStores,
+      createOwnerStore,
       addStamp,
       addStampForPhone,
       undoLastStamp,
@@ -928,12 +1015,17 @@ export function LoyaltyProvider({ children }) {
       authSession,
       isStaffForStore,
       isOwnerForStore,
+      ownedStores,
+      maxLocations,
+      locationsUsed,
       customer,
       walletCards,
       signupStore,
       loginWithPin,
       loginAsOwner,
       logoutStaff,
+      refreshOwnedStores,
+      createOwnerStore,
       addStamp,
       addStampForPhone,
       undoLastStamp,
