@@ -1,6 +1,7 @@
-import { AlertCircle, ArrowRight, CheckCircle2, Phone } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { CustomerJoinForm } from '../components/auth/CustomerJoinForm';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
 import { ManualCodeInput } from '../components/scan/ManualCodeInput';
 import { Scanner } from '../components/scan/Scanner';
@@ -12,7 +13,6 @@ export default function Scan({ onNavigate, onToast }) {
     business,
     customer,
     claimCounterCheckin,
-    loginOrRegisterCustomer,
     storeSlug,
     storeReady,
   } = useLoyalty();
@@ -26,9 +26,6 @@ export default function Scan({ onNavigate, onToast }) {
   const [lastResult, setLastResult] = useState(null);
   const [scanError, setScanError] = useState('');
   const [pendingCode, setPendingCode] = useState('');
-  const [guestName, setGuestName] = useState('');
-  const [guestPhone, setGuestPhone] = useState('');
-  const [joining, setJoining] = useState(false);
   const processedSearchRef = useRef('');
 
   const handleCode = useCallback(
@@ -83,23 +80,6 @@ export default function Scan({ onNavigate, onToast }) {
     return () => window.clearTimeout(timer);
   }, [storeReady, storeSlug, location.search, handleCode]);
 
-  const handleJoinAndClaim = async (e) => {
-    e.preventDefault();
-    if (!pendingCode) return;
-    setJoining(true);
-    const joinRes = await loginOrRegisterCustomer({
-      phone: guestPhone,
-      name: guestName,
-    });
-    if (!joinRes.ok) {
-      setJoining(false);
-      setScanError(joinRes.message);
-      return;
-    }
-    await handleCode(pendingCode, joinRes.customerId || null);
-    setJoining(false);
-  };
-
   const goToStamps = () => {
     if (onNavigate) onNavigate('stamps');
     else navigate(`${basePath}/app/stamps`);
@@ -120,42 +100,15 @@ export default function Scan({ onNavigate, onToast }) {
         </div>
 
         {pendingCode && (
-          <form
-            onSubmit={handleJoinAndClaim}
-            className="rounded-2xl border border-brand/30 bg-card p-4 shadow-sm space-y-3"
-          >
-            <div>
-              <p className="font-display text-sm font-bold text-ink">
-                Join {business.name} to collect your stamp
-              </p>
-              <p className="mt-0.5 text-[11px] text-muted">
-                Enter your phone number once so we can save code{' '}
-                <code className="font-mono font-semibold text-ink">{pendingCode}</code> to your card.
-              </p>
-            </div>
-
-            <input
-              type="text"
-              value={guestName}
-              onChange={(e) => setGuestName(e.target.value)}
-              placeholder="Your name (optional)"
-              className="min-h-[42px] w-full rounded-xl border border-line bg-surface px-3.5 text-sm text-ink focus:border-accent focus:outline-none"
-            />
-            <div className="relative">
-              <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-              <input
-                type="tel"
-                required
-                value={guestPhone}
-                onChange={(e) => setGuestPhone(e.target.value)}
-                placeholder="10-digit phone number"
-                className="min-h-[42px] w-full rounded-xl border border-line bg-surface pl-10 pr-3.5 text-sm text-ink focus:border-accent focus:outline-none"
-              />
-            </div>
-            <Button type="submit" disabled={joining} className="w-full">
-              {joining ? 'Saving Stamp...' : 'Join & Collect Stamp'}
-            </Button>
-          </form>
+          <CustomerJoinForm
+            title={`Join ${business.name} to collect your stamp`}
+            subtitle={`Verify your phone number to save code ${pendingCode} to your card.`}
+            submitLabel="Join & Collect Stamp"
+            onSuccess={async (joinRes) => {
+              await handleCode(pendingCode, joinRes.customerId || null);
+            }}
+            onError={(msg) => msg && setScanError(msg)}
+          />
         )}
 
         {lastResult && (

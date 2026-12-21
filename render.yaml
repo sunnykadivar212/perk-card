@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: perkcard-app
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && VITE_DEMO_MODE=false npm run build
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    disk:
+      name: perkcard-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3001
+      - key: DATA_DIR
+        value: /data
+      - key: DEMO_MODE
+        value: false
+      - key: REQUIRE_CUSTOMER_OTP
+        value: false
+      - key: SUPERADMIN_EMAIL
+        sync: false
+      - key: SUPERADMIN_PASSWORD
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: FAST2SMS_API_KEY
+        sync: false

@@ -6,18 +6,19 @@ import { Button } from '../components/ui/Button';
 import { BRAND } from '../config/brand';
 import { DEFAULT_THEME } from '../config/theme';
 import { useLoyalty } from '../hooks/useLoyalty';
+import { PLAN_PRICING } from '../utils/razorpay';
 
 const PLANS = [
-  { id: 'trial', name: 'Free Trial', monthly: 0, yearly: 0, summary: '1 store · 100 cards · 1 reward only' },
-  { id: 'starter', name: 'Starter', monthly: 19, yearly: 15, summary: '1 store · 1,000 cards · up to 5 rewards' },
-  { id: 'growth', name: 'Growth', monthly: 39, yearly: 31, summary: 'Unlimited cards, rewards & CSV' },
-  { id: 'pro', name: 'Pro', monthly: 79, yearly: 63, summary: 'Up to 5 branches & custom branding' },
+  { id: 'trial', name: 'Free Trial', monthly: PLAN_PRICING.trial.monthly, yearly: PLAN_PRICING.trial.yearly, summary: '1 store · 100 cards · 1 reward only' },
+  { id: 'starter', name: 'Starter', monthly: PLAN_PRICING.starter.monthly, yearly: PLAN_PRICING.starter.yearly, summary: '1 store · 1,000 cards · up to 5 rewards' },
+  { id: 'growth', name: 'Growth', monthly: PLAN_PRICING.growth.monthly, yearly: PLAN_PRICING.growth.yearly, summary: 'Unlimited cards, rewards & CSV' },
+  { id: 'pro', name: 'Pro', monthly: PLAN_PRICING.pro.monthly, yearly: PLAN_PRICING.pro.yearly, summary: 'Up to 5 branches & custom branding' },
 ];
 
 export default function Signup() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { signupStore } = useLoyalty();
+  const { signupStore, payAndActivatePlan } = useLoyalty();
 
   const params = new URLSearchParams(location.search);
   const initialPlan = PLANS.some((p) => p.id === params.get('plan'))
@@ -39,6 +40,31 @@ export default function Signup() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [pendingPayment, setPendingPayment] = useState(null);
+
+  const handleCompletePayment = async (pending = pendingPayment) => {
+    if (!pending) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      const payRes = await payAndActivatePlan({
+        plan: pending.plan,
+        billingCycle: pending.billingCycle,
+        slugOverride: pending.storeSlug,
+      });
+      if (payRes?.ok) {
+        navigate(`/s/${encodeURIComponent(pending.storeSlug)}/admin`);
+      } else {
+        setError(
+          payRes?.cancelled
+            ? 'Payment cancelled. Complete Razorpay checkout to activate your selected plan, or continue on Free Trial.'
+            : payRes?.message || 'Payment could not be completed.'
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -58,7 +84,30 @@ export default function Signup() {
         amountPerStamp: Number(amountPerStamp) || 0,
         theme,
       });
-      navigate(`/s/${encodeURIComponent(res.storeSlug)}/admin`);
+      if (res.requiresPayment) {
+        const pending = {
+          storeSlug: res.storeSlug,
+          plan: res.intendedPlan,
+          billingCycle: res.billingCycle || billingCycle,
+        };
+        setPendingPayment(pending);
+        const payRes = await payAndActivatePlan({
+          plan: pending.plan,
+          billingCycle: pending.billingCycle,
+          slugOverride: pending.storeSlug,
+        });
+        if (payRes?.ok) {
+          navigate(`/s/${encodeURIComponent(res.storeSlug)}/admin`);
+        } else {
+          setError(
+            payRes?.cancelled
+              ? 'Store created on Free Trial. Complete Razorpay checkout below to activate your paid plan, or continue on Free Trial.'
+              : payRes?.message || 'Store created on Free Trial, but payment failed.'
+          );
+        }
+      } else {
+        navigate(`/s/${encodeURIComponent(res.storeSlug)}/admin`);
+      }
     } catch (err) {
       setError(err.message || 'Could not create store.');
     } finally {
@@ -149,7 +198,7 @@ export default function Signup() {
                           {p.name}
                         </span>
                         <span className="font-display text-sm font-extrabold text-accent">
-                          {price === 0 ? 'Free' : `$${price}/mo`}
+                          {price === 0 ? 'Free' : `₹${price.toLocaleString('en-IN')}/mo`}
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-muted">{p.summary}</p>
@@ -314,9 +363,37 @@ export default function Signup() {
               </p>
             )}
 
-            <Button type="submit" size="lg" disabled={submitting} className="w-full">
-              {submitting ? 'Creating Store...' : 'Create Store & Launch Dashboard'}
-            </Button>
+            {pendingPayment ? (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <Button
+                  type="button"
+                  size="lg"
+                  disabled={submitting}
+                  onClick={() => handleCompletePayment()}
+                >
+                  {submitting ? 'Opening Razorpay...' : 'Retry Razorpay Payment'}
+                </Button>
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="outline"
+                  disabled={submitting}
+                  onClick={() =>
+                    navigate(`/s/${encodeURIComponent(pendingPayment.storeSlug)}/admin`)
+                  }
+                >
+                  Continue on Free Trial →
+                </Button>
+              </div>
+            ) : (
+              <Button type="submit" size="lg" disabled={submitting} className="w-full">
+                {submitting
+                  ? 'Processing...'
+                  : plan === 'trial'
+                    ? 'Create Store & Launch Dashboard'
+                    : 'Create Store & Pay via Razorpay'}
+              </Button>
+            )}
           </form>
         </div>
       </div>

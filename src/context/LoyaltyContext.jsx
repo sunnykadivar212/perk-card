@@ -4,10 +4,12 @@ import { applyThemeToDocument, DEFAULT_THEME } from '../config/theme';
 import {
   api,
   getAuthSession,
+  getCustomerToken,
   getMemberIdentity,
   getSavedCustomerId,
   loadStateSync,
   saveCustomerId,
+  saveCustomerToken,
   saveMemberIdentity,
   saveStateSync,
   setAuthSession,
@@ -21,6 +23,7 @@ import {
   parseQrPayload,
 } from '../utils/codes';
 import { isRewardExpired } from '../utils/dates';
+import { openRazorpayCheckout } from '../utils/razorpay';
 import { LoyaltyContext } from './contextObj';
 import { ACTIONS, findActiveCustomer, loyaltyReducer } from './loyaltyReducer';
 
@@ -39,6 +42,10 @@ export function LoyaltyProvider({ children }) {
   const [storeNotFound, setStoreNotFound] = useState(false);
   const [authSession, setAuthState] = useState(() => getAuthSession());
   const [walletCards, setWalletCards] = useState([]);
+  const [demoMode, setDemoMode] = useState(
+    () => import.meta.env.VITE_DEMO_MODE !== 'false'
+  );
+  const [otpRequired, setOtpRequired] = useState(false);
 
   const customer = useMemo(() => findActiveCustomer(state), [state]);
 
@@ -82,12 +89,16 @@ export function LoyaltyProvider({ children }) {
         setStoreNotFound(false);
 
         const savedForStore = getSavedCustomerId(storeSlug);
+        const savedCustToken = getCustomerToken(storeSlug);
         const identity = getMemberIdentity();
-        if (!savedForStore && identity?.phone) {
+        if ((!savedForStore || !savedCustToken) && identity?.phone) {
           try {
             const joined = await api.loginCustomer(storeSlug, identity);
             if (!cancelled && joined?.customerId) {
               saveCustomerId(storeSlug, joined.customerId);
+              if (joined.customerToken) {
+                saveCustomerToken(storeSlug, joined.customerToken);
+              }
               applyServerState(joined.state, joined.customerId);
               setLoadedSlug(storeSlug);
               return;
@@ -140,7 +151,7 @@ export function LoyaltyProvider({ children }) {
 
     let cancelled = false;
     api
-      .getCustomerWallet(phone)
+      .getCustomerWallet(phone, storeSlug)
       .then((cards) => {
         if (!cancelled) setWalletCards(cards);
       })
@@ -149,7 +160,21 @@ export function LoyaltyProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [backendOnline, customer?.phone, state.updatedAt]);
+  }, [backendOnline, customer?.phone, state.updatedAt, storeSlug]);
+
+  useEffect(() => {
+    api
+      .getConfig()
+      .then((cfg) => {
+        if (typeof cfg?.demoMode === 'boolean') {
+          setDemoMode(cfg.demoMode);
+        }
+        if (typeof cfg?.otpRequired === 'boolean') {
+          setOtpRequired(cfg.otpRequired);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Sync authSession whenever sessionStorage changes (e.g. SuperAdmin impersonate or logout)
   useEffect(() => {
@@ -425,8 +450,26 @@ export function LoyaltyProvider({ children }) {
   }, []);
 
   // Customer actions
+  const requestCustomerOtp = useCallback(
+    async (phone) => {
+      const clean = normalizePhone(phone);
+      if (!clean || clean.length < 7) {
+        return { ok: false, message: 'Enter a valid 10-digit phone number.' };
+      }
+      if (!backendOnline) {
+        return { ok: false, message: 'OTP verification requires the backend server.' };
+      }
+      try {
+        return await api.requestCustomerOtp(storeSlug, phone);
+      } catch (err) {
+        return { ok: false, message: err.message };
+      }
+    },
+    [backendOnline, storeSlug]
+  );
+
   const loginOrRegisterCustomer = useCallback(
-    async ({ phone, name }) => {
+    async ({ phone, name, otp }) => {
       const clean = normalizePhone(phone);
       if (!clean || clean.length < 7) {
         return { ok: false, message: 'Enter a valid 10-digit phone number.' };
@@ -434,8 +477,11 @@ export function LoyaltyProvider({ children }) {
 
       if (backendOnline) {
         try {
-          const res = await api.loginCustomer(storeSlug, { phone, name });
+          const res = await api.loginCustomer(storeSlug, { phone, name, otp });
           saveCustomerId(storeSlug, res.customerId);
+          if (res.customerToken) {
+            saveCustomerToken(storeSlug, res.customerToken);
+          }
           applyServerState(res.state, res.customerId);
           const matched = res.state.customers.find((c) => c.id === res.customerId);
           saveMemberIdentity({
@@ -451,7 +497,11 @@ export function LoyaltyProvider({ children }) {
               : `Welcome back, ${matched?.name || 'Member'}!`,
           };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
 
@@ -502,7 +552,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.START_NEW_CARD, payload: { customerId: targetId } });
@@ -548,7 +602,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state, activeCustomerId);
           return res;
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
 
@@ -704,7 +762,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.ADD_STAMP_FOR_PHONE, payload });
@@ -721,7 +783,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.UNDO_LAST_STAMP, payload: { customerId } });
@@ -765,7 +831,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return res;
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
 
@@ -802,7 +872,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true, reward: res.reward };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       const localReward = {
@@ -827,7 +901,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.UPDATE_REWARD, payload: reward });
@@ -844,7 +922,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.REMOVE_REWARD, payload: rewardId });
@@ -862,7 +944,11 @@ export function LoyaltyProvider({ children }) {
           refreshOwnedStores().catch(() => {});
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.UPDATE_BUSINESS_SETTINGS, payload: patch });
@@ -879,7 +965,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.ADD_MENU_ITEM, payload: item });
@@ -896,7 +986,11 @@ export function LoyaltyProvider({ children }) {
           applyServerState(res.state);
           return { ok: true };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
       dispatch({ type: ACTIONS.REMOVE_MENU_ITEM, payload: id });
@@ -905,22 +999,78 @@ export function LoyaltyProvider({ children }) {
     [backendOnline, storeSlug, applyServerState]
   );
 
-  const changePlan = useCallback(
-    async ({ plan, billingCycle }) => {
-      if (backendOnline) {
+  const payAndActivatePlan = useCallback(
+    async ({ plan, billingCycle = 'yearly', slugOverride } = {}) => {
+      if (!backendOnline) {
+        return { ok: false, message: 'Payments require backend connection.' };
+      }
+      const targetSlug = slugOverride || storeSlug;
+      if (plan === 'trial') {
         try {
-          const res = await api.updatePlanOwner(storeSlug, { plan, billingCycle });
+          const res = await api.updatePlanOwner(targetSlug, { plan: 'trial', billingCycle });
           applyServerState(res.state);
           refreshOwnedStores().catch(() => {});
-          return { ok: true };
+          return { ok: true, message: 'Switched to Free Trial plan.' };
         } catch (err) {
-          return { ok: false, message: err.message };
+          return {
+            ok: false,
+            otpRequired: Boolean(err.data?.otpRequired),
+            message: err.message,
+          };
         }
       }
-      return { ok: false, message: 'Plan changes require backend connection.' };
+
+      try {
+        const order = await api.createBillingOrder({
+          storeSlug: targetSlug,
+          plan,
+          billingCycle,
+        });
+        const paymentResponse = await openRazorpayCheckout(order);
+        const verified = await api.verifyBillingPayment({
+          storeSlug: targetSlug,
+          ...paymentResponse,
+        });
+        if (verified.state && targetSlug === storeSlug) {
+          applyServerState(verified.state);
+        }
+        const current = getAuthSession();
+        if (current?.token && verified.stores) {
+          const next = {
+            ...current,
+            stores: verified.stores,
+            maxLocations: verified.maxLocations ?? current.maxLocations,
+            locationsUsed: verified.locationsUsed ?? current.locationsUsed,
+            highestPlan: verified.highestPlan || current.highestPlan,
+          };
+          setAuthSession(next);
+          setAuthState(next);
+        }
+        return {
+          ok: true,
+          message: verified.message || `Activated ${plan} plan!`,
+          verified,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          cancelled: Boolean(err.cancelled),
+          message: err.message || 'Payment could not be completed.',
+        };
+      }
     },
     [backendOnline, storeSlug, applyServerState, refreshOwnedStores]
   );
+
+  const changePlan = useCallback(
+    async ({ plan, billingCycle }) => payAndActivatePlan({ plan, billingCycle }),
+    [payAndActivatePlan]
+  );
+
+  const getStorePayments = useCallback(async () => {
+    if (!backendOnline) return { payments: [], razorpayConfigured: false };
+    return api.getStorePayments(storeSlug);
+  }, [backendOnline, storeSlug]);
 
   const downloadCsv = useCallback(async () => {
     if (backendOnline) {
@@ -963,6 +1113,8 @@ export function LoyaltyProvider({ children }) {
       storeSlug,
       storeReady,
       backendOnline,
+      demoMode,
+      otpRequired,
       storeNotFound,
       authSession,
       isStaff: isStaffForStore,
@@ -988,6 +1140,7 @@ export function LoyaltyProvider({ children }) {
       addStampForPhone,
       undoLastStamp,
       startNewCard,
+      requestCustomerOtp,
       loginOrRegisterCustomer,
       generateCounterToken,
       claimCounterCheckin,
@@ -1002,6 +1155,8 @@ export function LoyaltyProvider({ children }) {
       addMenuItem,
       removeMenuItem,
       changePlan,
+      payAndActivatePlan,
+      getStorePayments,
       downloadCsv,
       resetDemo,
       subscribeStampEvents,
@@ -1011,6 +1166,8 @@ export function LoyaltyProvider({ children }) {
       storeSlug,
       storeReady,
       backendOnline,
+      demoMode,
+      otpRequired,
       storeNotFound,
       authSession,
       isStaffForStore,
@@ -1030,6 +1187,7 @@ export function LoyaltyProvider({ children }) {
       addStampForPhone,
       undoLastStamp,
       startNewCard,
+      requestCustomerOtp,
       loginOrRegisterCustomer,
       generateCounterToken,
       claimCounterCheckin,
@@ -1044,6 +1202,8 @@ export function LoyaltyProvider({ children }) {
       addMenuItem,
       removeMenuItem,
       changePlan,
+      payAndActivatePlan,
+      getStorePayments,
       downloadCsv,
       resetDemo,
       subscribeStampEvents,

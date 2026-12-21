@@ -27,7 +27,7 @@ import { Toast } from '../components/ui/Toast';
 import { BRAND } from '../config/brand';
 import { api, getSuperAdminSession, setSuperAdminSession } from '../services/api';
 
-function SuperAdminLogin({ onLoggedIn }) {
+function SuperAdminLogin({ onLoggedIn, demoMode }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -107,30 +107,32 @@ function SuperAdminLogin({ onLoggedIn }) {
             {loading ? 'Signing in...' : 'Sign In to Super Admin'}
           </Button>
 
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            disabled={loading}
-            onClick={async () => {
-              setEmail('admin@perkcard.demo');
-              setPassword('superadmin123');
-              setLoading(true);
-              try {
-                const res = await api.superAdminLogin({
-                  email: 'admin@perkcard.demo',
-                  password: 'superadmin123',
-                });
-                onLoggedIn(res);
-              } catch (err) {
-                setError(err.message);
-              } finally {
-                setLoading(false);
-              }
-            }}
-          >
-            Quick Demo Super Admin Login
-          </Button>
+          {demoMode && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              disabled={loading}
+              onClick={async () => {
+                setEmail('admin@perkcard.demo');
+                setPassword('superadmin123');
+                setLoading(true);
+                try {
+                  const res = await api.superAdminLogin({
+                    email: 'admin@perkcard.demo',
+                    password: 'superadmin123',
+                  });
+                  onLoggedIn(res);
+                } catch (err) {
+                  setError(err.message);
+                } finally {
+                  setLoading(false);
+                }
+              }}
+            >
+              Quick Demo Super Admin Login
+            </Button>
+          )}
         </form>
 
         <div className="mt-5 text-center">
@@ -146,6 +148,9 @@ function SuperAdminLogin({ onLoggedIn }) {
 export default function SuperAdmin() {
   const navigate = useNavigate();
   const [session, setSession] = useState(() => getSuperAdminSession());
+  const [demoMode, setDemoMode] = useState(
+    () => import.meta.env.VITE_DEMO_MODE !== 'false'
+  );
   const [stores, setStores] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [summary, setSummary] = useState({
@@ -199,6 +204,15 @@ export default function SuperAdmin() {
       setLoading(false);
     }
   }, [showToast]);
+
+  useEffect(() => {
+    api
+      .getConfig()
+      .then((cfg) => {
+        if (typeof cfg?.demoMode === 'boolean') setDemoMode(cfg.demoMode);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!session?.token) return undefined;
@@ -267,6 +281,7 @@ export default function SuperAdmin() {
   if (!session?.token) {
     return (
       <SuperAdminLogin
+        demoMode={demoMode}
         onLoggedIn={(res) =>
           setSession({ token: res.token, email: res.email, role: 'superadmin' })
         }

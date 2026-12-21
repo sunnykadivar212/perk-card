@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Gift, MessageCircle, RotateCw, Sparkles, Star, Store } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { CustomerJoinForm } from '../components/auth/CustomerJoinForm';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
 import { MenuList } from '../components/menu/MenuList';
 import { RedeemModal } from '../components/rewards/RedeemModal';
@@ -112,6 +113,15 @@ export default function Stamps({ newSlots = [], onToast }) {
               transition={{ duration: 0.18 }}
               className="space-y-4"
             >
+              {!customer && (
+                <CustomerJoinForm
+                  compact
+                  subtitle={`Enter your phone number to view your stamps at ${business.name} or join for free.`}
+                  onSuccess={(res) => onToast?.(res.message)}
+                  onError={(msg) => msg && onToast?.(msg, 'error')}
+                />
+              )}
+
               {/* All Stamp Cards Switcher */}
               <section
                 aria-label="All stamp cards"

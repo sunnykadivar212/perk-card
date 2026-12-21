@@ -31,6 +31,7 @@ export default function Admin() {
     storeSlug,
     storeNotFound,
     backendOnline,
+    demoMode,
     isStaff,
     isOwner,
     ownedStores,
@@ -58,6 +59,8 @@ export default function Admin() {
     addMenuItem,
     removeMenuItem,
     changePlan,
+    payAndActivatePlan,
+    getStorePayments,
     downloadCsv,
     resetDemo,
   } = useLoyalty();
@@ -124,6 +127,7 @@ export default function Admin() {
       <PinGate
         businessName={business.name}
         storeSlug={storeSlug}
+        demoMode={demoMode}
         onPinLogin={loginWithPin}
         onOwnerLogin={loginAsOwner}
       />
@@ -397,6 +401,7 @@ export default function Admin() {
               onAddMenuItem={addMenuItem}
               onRemoveMenuItem={removeMenuItem}
               onChangePlan={backendOnline ? changePlan : undefined}
+              onFetchPayments={backendOnline ? getStorePayments : undefined}
               onFeedback={showToast}
             />
           </div>
@@ -417,6 +422,9 @@ export default function Admin() {
           open={addStoreOpen}
           locationsUsed={locationsUsed}
           maxLocations={maxLocations}
+          onUpgradeToPro={() =>
+            payAndActivatePlan({ plan: 'pro', billingCycle: business.billingCycle || 'yearly' })
+          }
           onCreateStore={createOwnerStore}
           onClose={(created) => {
             setAddStoreOpen(false);

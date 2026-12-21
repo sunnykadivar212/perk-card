@@ -4,6 +4,7 @@ export const STORAGE_KEY = 'stampcart_state_v1';
 export const AUTH_STORAGE_KEY = 'stampcart_auth_v1';
 export const SUPERADMIN_STORAGE_KEY = 'stampcart_superadmin_v1';
 const CUSTOMER_SESSION_PREFIX = 'stampcart_cust_';
+const CUSTOMER_TOKEN_PREFIX = 'stampcart_cust_token_';
 const MEMBER_IDENTITY_KEY = 'stampcart_member_v1';
 
 // In-memory fallback when localStorage is unavailable or blocked
@@ -117,6 +118,41 @@ export function saveCustomerId(slug = 'teapost', customerId) {
   }
 }
 
+export function getCustomerToken(slug = 'teapost') {
+  try {
+    return window.localStorage.getItem(`${CUSTOMER_TOKEN_PREFIX}${slug}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomerToken(slug = 'teapost', token) {
+  try {
+    if (token) {
+      window.localStorage.setItem(`${CUSTOMER_TOKEN_PREFIX}${slug}`, token);
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function getAnyCustomerToken(preferredSlug = 'teapost') {
+  const preferred = getCustomerToken(preferredSlug);
+  if (preferred) return preferred;
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(CUSTOMER_TOKEN_PREFIX)) {
+        const val = window.localStorage.getItem(k);
+        if (val) return val;
+      }
+    }
+  } catch {
+    // Ignore storage failures
+  }
+  return null;
+}
+
 export function getMemberIdentity() {
   try {
     const raw = window.localStorage.getItem(MEMBER_IDENTITY_KEY);
@@ -216,6 +252,18 @@ async function request(path, options = {}) {
     headers.Authorization = `Bearer ${session.token}`;
   }
 
+  const storeMatch = path.match(/^\/api\/stores\/([^/?]+)/);
+  const custSlug =
+    options.customerSlug || (storeMatch ? decodeURIComponent(storeMatch[1]) : null);
+  const custToken = custSlug
+    ? getCustomerToken(custSlug)
+    : path.startsWith('/api/wallet')
+      ? getAnyCustomerToken()
+      : null;
+  if (custToken && !headers['X-Customer-Token']) {
+    headers['X-Customer-Token'] = custToken;
+  }
+
   const res = await fetch(path, {
     ...options,
     headers,
@@ -238,14 +286,34 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  async getConfig() {
+    return request('/api/config');
+  },
+
   async getLoyaltyState(slug = 'teapost') {
     const res = await request(`/api/stores/${encodeURIComponent(slug)}/state`);
     return res.state;
   },
 
-  async getCustomerWallet(phone) {
-    const res = await request(`/api/wallet?phone=${encodeURIComponent(phone || '')}`);
+  async getCustomerWallet(phone, storeSlug = 'teapost') {
+    const res = await request(`/api/wallet?phone=${encodeURIComponent(phone || '')}`, {
+      customerSlug: storeSlug,
+    });
     return res.cards || [];
+  },
+
+  async forgotPassword(email) {
+    return request('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  async resetPassword(payload) {
+    return request('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   async signupStore(payload) {
@@ -280,6 +348,13 @@ export const api = {
       // Ignore network errors on logout
     }
     setAuthSession(null);
+  },
+
+  async requestCustomerOtp(slug, phone) {
+    return request(`/api/stores/${encodeURIComponent(slug)}/customers/request-otp`, {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
   },
 
   async loginCustomer(slug, payload) {
@@ -399,6 +474,24 @@ export const api = {
 
   async updatePlanOwner(slug, payload) {
     return request(`/api/stores/${encodeURIComponent(slug)}/plan`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getStorePayments(slug) {
+    return request(`/api/stores/${encodeURIComponent(slug)}/payments`);
+  },
+
+  async createBillingOrder(payload) {
+    return request('/api/billing/create-order', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async verifyBillingPayment(payload) {
+    return request('/api/billing/verify', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

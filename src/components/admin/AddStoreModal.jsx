@@ -11,6 +11,7 @@ export function AddStoreModal({
   onClose,
   locationsUsed = 1,
   maxLocations = 1,
+  onUpgradeToPro,
   onCreateStore,
 }) {
   const [businessName, setBusinessName] = useState('');
@@ -36,6 +37,24 @@ export function AddStoreModal({
     setError('');
     setSubmitting(true);
     try {
+      if (needsProUpgrade) {
+        if (!upgradeToPro) {
+          setError('Upgrade to Pro to add more locations.');
+          return;
+        }
+        if (onUpgradeToPro) {
+          const payRes = await onUpgradeToPro();
+          if (!payRes?.ok) {
+            setError(
+              payRes?.cancelled
+                ? 'Payment cancelled. Complete Razorpay checkout to unlock Pro (5 locations).'
+                : payRes?.message || 'Pro upgrade payment failed.'
+            );
+            return;
+          }
+        }
+      }
+
       const res = await onCreateStore({
         businessName: businessName.trim(),
         shortName: shortName.trim(),
@@ -82,7 +101,7 @@ export function AddStoreModal({
               <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-accent" />
               <p>
                 Your current plan includes <strong>1 location</strong>. Upgrade to the{' '}
-                <strong>Pro plan</strong> ($63/mo yearly · up to 5 locations) to add more restaurants or cafés under this owner account.
+                <strong>Pro plan</strong> (₹1,599/mo billed yearly · up to 5 locations) via Razorpay to add more restaurants or cafés under this owner account.
               </p>
             </div>
             <label className="flex items-center gap-2 font-semibold text-ink cursor-pointer">
@@ -228,9 +247,9 @@ export function AddStoreModal({
           >
             <Plus className="h-4 w-4" />
             {submitting
-              ? 'Creating...'
+              ? 'Processing...'
               : needsProUpgrade && upgradeToPro
-                ? 'Upgrade to Pro & Create'
+                ? 'Pay & Upgrade to Pro + Create'
                 : 'Create Location'}
           </Button>
         </div>

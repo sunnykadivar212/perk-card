@@ -8,6 +8,7 @@ import { Tabs } from '../ui/Tabs';
 export function PinGate({
   businessName = 'Tea Post',
   storeSlug = 'teapost',
+  demoMode = true,
   onPinLogin,
   onOwnerLogin,
 }) {
@@ -18,7 +19,7 @@ export function PinGate({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const isDefaultStore = storeSlug === 'teapost';
+  const isDefaultStore = demoMode && storeSlug === 'teapost';
 
   const handlePinSubmit = async (e) => {
     e.preventDefault();

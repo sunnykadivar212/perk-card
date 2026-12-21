@@ -1,34 +1,96 @@
+import './env.js';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { SEED_BUSINESS } from '../src/data/seed.js';
+import { extname, join } from 'node:path';
+import { SEED_BUSINESS, SEED_CUSTOMERS } from '../src/data/seed.js';
 import {
   createSessionToken,
+  getPlanChargeInPaise,
   hashSecret,
   PLAN_LIMITS,
   SUPERADMIN_CONFIG,
   verifySecret,
 } from './auth.js';
 import {
+  createCustomerOtp,
+  createCustomerSession,
+  createPasswordResetToken,
+  createPaymentRecord,
   createStoreWithDefaults,
   db,
   ensureOwnerRecord,
+  getActivePasswordResetTokens,
   getAllCustomersOverview,
   getAllStoresOverview,
+  getCustomerSessionByToken,
   getCustomerWallet,
   getOwnerByEmail,
   getOwnerById,
   getOwnerStoresOverview,
+  getPaymentByOrderId,
   getStoreBySlug,
+  getStorePayments,
   getStoreState,
   initDatabase,
+  markPasswordResetUsed,
+  markPaymentPaid,
   resetDemoStore,
+  verifyAndConsumeCustomerOtp,
 } from './db.js';
+import { ROOT_DIR } from './env.js';
+import {
+  isEmailConfigured,
+  isOtpRequired,
+  sendCustomerOtpSms,
+  sendPasswordResetEmail,
+} from './notify.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const DIST_DIR = join(__dirname, '..', 'dist');
+const DIST_DIR = join(ROOT_DIR, 'dist');
 const PORT = Number(process.env.PORT || 3001);
+
+function getRazorpayConfig() {
+  const keyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+  const webhookSecret = String(process.env.RAZORPAY_WEBHOOK_SECRET || keySecret).trim();
+  return {
+    keyId,
+    keySecret,
+    webhookSecret,
+    configured: Boolean(keyId && keySecret),
+  };
+}
+
+function isDemoMode() {
+  const raw = String(process.env.DEMO_MODE || '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  return process.env.NODE_ENV !== 'production';
+}
+
+const rateBuckets = new Map();
+function enforceRateLimit(req, bucketName, maxAttempts = 25, windowMs = 60000) {
+  const ip =
+    String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim() ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const key = `${bucketName}:${ip}`;
+  const now = Date.now();
+  const entry = rateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return;
+  }
+  entry.count += 1;
+  if (entry.count > maxAttempts) {
+    throw Object.assign(
+      new Error('Too many requests. Please wait a minute and try again.'),
+      { status: 429 }
+    );
+  }
+}
 
 initDatabase();
 
@@ -88,18 +150,22 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Customer-Token',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   });
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readRawBody(req) {
   const chunks = [];
   for await (const chunk of req) {
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBody(req) {
+  const raw = (await readRawBody(req)).trim();
   if (!raw) return {};
   try {
     return JSON.parse(raw);
@@ -207,6 +273,99 @@ function requireSuperAdmin(req) {
   return session;
 }
 
+function getCustomerSession(req, storeId) {
+  const raw = req.headers['x-customer-token'];
+  const token = typeof raw === 'string' ? raw.trim() : '';
+  if (!token) return null;
+  const session = getCustomerSessionByToken(token);
+  if (!session) return null;
+  if (storeId && session.storeId !== storeId) return null;
+  return session;
+}
+
+function getScopedStoreState(req, store, customerIdOverride = null) {
+  const staffSession = getSession(req);
+  if (
+    staffSession &&
+    (staffSession.role === 'owner'
+      ? storeBelongsToOwnerSession(store, staffSession)
+      : staffSession.storeSlug === store.slug)
+  ) {
+    return getStoreState(store.slug, { scope: 'staff', demoMode: isDemoMode() });
+  }
+  if (customerIdOverride) {
+    return getStoreState(store.slug, {
+      scope: 'customer',
+      customerId: customerIdOverride,
+      demoMode: isDemoMode(),
+    });
+  }
+  const custSession = getCustomerSession(req, store.id);
+  if (custSession) {
+    return getStoreState(store.slug, {
+      scope: 'customer',
+      customerId: custSession.customerId,
+      demoMode: isDemoMode(),
+    });
+  }
+  return getStoreState(store.slug, { scope: 'public', demoMode: isDemoMode() });
+}
+
+function requireCustomerOrStaff(req, store, customerId) {
+  const staffSession = getSession(req);
+  if (
+    staffSession &&
+    (staffSession.role === 'owner'
+      ? storeBelongsToOwnerSession(store, staffSession)
+      : staffSession.storeSlug === store.slug)
+  ) {
+    return { type: 'staff', session: staffSession };
+  }
+  const custSession = getCustomerSession(req, store.id);
+  if (custSession && (!customerId || custSession.customerId === customerId)) {
+    return { type: 'customer', session: custSession };
+  }
+  if (
+    isDemoMode() &&
+    store.slug === SEED_BUSINESS.id &&
+    (!customerId || customerId === SEED_CUSTOMERS[0]?.id)
+  ) {
+    return { type: 'demo', session: null };
+  }
+  throw Object.assign(new Error('Customer authentication required.'), { status: 401 });
+}
+
+function activatePaidPlanForPayment(payment, razorpayPaymentId) {
+  if (payment.status !== 'paid') {
+    markPaymentPaid(payment.id, razorpayPaymentId);
+
+    const storeRow = db
+      .prepare('SELECT id, slug, owner_id, owner_email FROM stores WHERE id = ?')
+      .get(payment.store_id);
+    if (!storeRow) return;
+
+    if (payment.plan === 'pro') {
+      const ownerId = payment.owner_id || storeRow.owner_id || '';
+      const ownerEmail = (storeRow.owner_email || '').toLowerCase();
+      db.prepare(
+        `UPDATE stores SET plan = 'pro', billing_cycle = ?
+         WHERE (? != '' AND owner_id = ?) OR LOWER(owner_email) = ?`
+      ).run(payment.billing_cycle, ownerId, ownerId, ownerEmail);
+      const ownerOverview = getOwnerStoresOverview({ ownerId, ownerEmail });
+      for (const s of ownerOverview.stores) {
+        broadcastStoreUpdate(s.slug, 'plan-updated');
+      }
+    } else {
+      db.prepare('UPDATE stores SET plan = ?, billing_cycle = ? WHERE id = ?').run(
+        payment.plan,
+        payment.billing_cycle,
+        storeRow.id
+      );
+      broadcastStoreUpdate(storeRow.slug, 'plan-updated');
+    }
+  }
+}
+
 function assertStoreActive(store) {
   if (store?.status === 'suspended') {
     throw Object.assign(
@@ -302,8 +461,10 @@ function serveStatic(req, res, pathname) {
   }
 
   const ext = extname(filePath);
+  const isAsset = pathname.startsWith('/assets/');
   res.writeHead(200, {
     'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
   });
   res.end(readFileSync(filePath));
 }
@@ -312,7 +473,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Customer-Token',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     });
     res.end();
@@ -328,9 +489,19 @@ const server = createServer(async (req, res) => {
   }
 
   try {
-    // Health
+    // Health & Public App Config
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/config') {
+      return sendJson(res, 200, {
+        ok: true,
+        demoMode: isDemoMode(),
+        otpRequired: isOtpRequired(),
+        emailConfigured: isEmailConfigured(),
+        razorpayConfigured: getRazorpayConfig().configured,
+      });
     }
 
     // Auth: Signup (Create new store + owner account)
@@ -341,7 +512,7 @@ const server = createServer(async (req, res) => {
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const pin = String(body.pin || '1234').trim();
-      const plan = PLAN_LIMITS[body.plan] ? body.plan : 'growth';
+      const requestedPlan = PLAN_LIMITS[body.plan] ? body.plan : 'growth';
       const billingCycle = body.billingCycle === 'monthly' ? 'monthly' : 'yearly';
       const address = String(body.address || '').trim();
 
@@ -363,6 +534,10 @@ const server = createServer(async (req, res) => {
         });
       }
 
+      const { configured: razorpayConfigured } = getRazorpayConfig();
+      const initialPlan =
+        razorpayConfigured && requestedPlan !== 'trial' ? 'trial' : requestedPlan;
+
       const owner = ensureOwnerRecord({
         email,
         name: ownerName,
@@ -376,7 +551,7 @@ const server = createServer(async (req, res) => {
         totalSlots: body.totalSlots,
         amountPerStamp: body.amountPerStamp,
         pinHash: hashSecret(pin),
-        plan,
+        plan: initialPlan,
         billingCycle,
         theme: body.theme,
       });
@@ -400,6 +575,9 @@ const server = createServer(async (req, res) => {
         storeCode: createdStore.store_code,
         email: owner.email,
         ownerName: owner.name,
+        requiresPayment: razorpayConfigured && requestedPlan !== 'trial',
+        intendedPlan: requestedPlan,
+        billingCycle,
         ...overview,
         state: getStoreState(createdStore.slug),
       });
@@ -407,6 +585,7 @@ const server = createServer(async (req, res) => {
 
     // Auth: Owner login
     if (req.method === 'POST' && pathname === '/api/auth/owner-login') {
+      enforceRateLimit(req, 'owner-login', 20, 60000);
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
@@ -477,6 +656,7 @@ const server = createServer(async (req, res) => {
 
     // Auth: Staff PIN login (Cashier role)
     if (req.method === 'POST' && pathname === '/api/auth/pin-login') {
+      enforceRateLimit(req, 'pin-login', 20, 60000);
       const body = await readBody(req);
       const pin = String(body.pin || '').trim();
       const storeSlug = body.storeSlug ? String(body.storeSlug).trim() : null;
@@ -541,6 +721,77 @@ const server = createServer(async (req, res) => {
       });
     }
 
+    // Auth: Forgot & Reset Password (Owner)
+    if (req.method === 'POST' && pathname === '/api/auth/forgot-password') {
+      enforceRateLimit(req, 'forgot-password', 10, 60000);
+      const body = await readBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) {
+        return sendJson(res, 400, { ok: false, message: 'Enter a valid owner email.' });
+      }
+      const owner = getOwnerByEmail(email);
+      let devResetCode;
+      if (owner) {
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        createPasswordResetToken({
+          ownerId: owner.id,
+          email: owner.email,
+          codeHash: hashSecret(code),
+          ttlMinutes: 15,
+        });
+        await sendPasswordResetEmail({ email: owner.email, code });
+        if (isDemoMode()) {
+          devResetCode = code;
+        }
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        message: 'If an owner account exists for that email, a 6-digit reset code has been generated.',
+        ...(devResetCode ? { devResetCode } : {}),
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/reset-password') {
+      enforceRateLimit(req, 'reset-password', 15, 60000);
+      const body = await readBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const code = String(body.code || '').trim();
+      const newPassword = String(body.newPassword || '');
+      if (!email || !code || newPassword.length < 6) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Enter email, 6-digit reset code, and new password (min 6 chars).',
+        });
+      }
+
+      const owner = getOwnerByEmail(email);
+      const tokens = owner ? getActivePasswordResetTokens(email) : [];
+      const matched = tokens.find(
+        (t) =>
+          new Date(t.expires_at).getTime() > Date.now() &&
+          verifySecret(code, t.code_hash)
+      );
+      if (!owner || !matched) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Invalid or expired reset code.',
+        });
+      }
+
+      const nextHash = hashSecret(newPassword);
+      db.prepare('UPDATE owners SET password_hash = ? WHERE id = ?').run(nextHash, owner.id);
+      db.prepare(
+        'UPDATE stores SET owner_password_hash = ? WHERE owner_id = ? OR LOWER(owner_email) = ?'
+      ).run(nextHash, owner.id, owner.email.toLowerCase());
+      markPasswordResetUsed(matched.id);
+      db.prepare('DELETE FROM sessions WHERE owner_id = ?').run(owner.id);
+
+      return sendJson(res, 200, {
+        ok: true,
+        message: 'Password updated! You can now sign in with your new password.',
+      });
+    }
+
     // Auth: Logout
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
       const auth = req.headers.authorization || '';
@@ -586,7 +837,12 @@ const server = createServer(async (req, res) => {
         ownerEmail: owner.email,
       });
 
-      if (body.upgradeToPro === true && overview.maxLocations < PLAN_LIMITS.pro.maxLocations) {
+      const { configured: razorpayConfigured } = getRazorpayConfig();
+      if (
+        !razorpayConfigured &&
+        body.upgradeToPro === true &&
+        overview.maxLocations < PLAN_LIMITS.pro.maxLocations
+      ) {
         db.prepare(
           `UPDATE stores SET plan = 'pro'
            WHERE (? != '' AND owner_id = ?) OR LOWER(owner_email) = ?`
@@ -642,8 +898,202 @@ const server = createServer(async (req, res) => {
       });
     }
 
+    // RAZORPAY BILLING ROUTES
+    if (req.method === 'POST' && pathname === '/api/billing/create-order') {
+      const { session, owner } = requireOwner(req);
+      const { keyId, keySecret, configured } = getRazorpayConfig();
+      if (!configured) {
+        return sendJson(res, 503, {
+          ok: false,
+          message: 'Razorpay is not configured on the server.',
+        });
+      }
+
+      const body = await readBody(req);
+      const targetSlug = String(body.storeSlug || session.storeSlug || '').trim();
+      const targetStore = getStoreBySlug(targetSlug);
+      if (!targetStore || !storeBelongsToOwnerSession(targetStore, session)) {
+        return sendJson(res, 404, { ok: false, message: 'Store not found for owner.' });
+      }
+
+      const plan = PLAN_LIMITS[body.plan] ? body.plan : null;
+      if (!plan || plan === 'trial') {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Select a paid plan (starter, growth, or pro).',
+        });
+      }
+      const billingCycle = body.billingCycle === 'monthly' ? 'monthly' : 'yearly';
+      const amountPaise = getPlanChargeInPaise(plan, billingCycle);
+      if (amountPaise <= 0) {
+        return sendJson(res, 400, { ok: false, message: 'Invalid plan amount.' });
+      }
+
+      const authHeader = `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`;
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt: `rcpt_${targetStore.slug.slice(0, 14)}_${Date.now()}`,
+          notes: {
+            storeSlug: targetStore.slug,
+            ownerId: owner.id,
+            plan,
+            billingCycle,
+          },
+        }),
+      });
+      const rzpData = await rzpRes.json().catch(() => ({}));
+      if (!rzpRes.ok || !rzpData?.id) {
+        return sendJson(res, 502, {
+          ok: false,
+          message: rzpData?.error?.description || 'Could not create Razorpay order.',
+        });
+      }
+
+      createPaymentRecord({
+        storeId: targetStore.id,
+        ownerId: owner.id,
+        plan,
+        billingCycle,
+        amountPaise: rzpData.amount,
+        currency: rzpData.currency || 'INR',
+        razorpayOrderId: rzpData.id,
+      });
+
+      return sendJson(res, 201, {
+        ok: true,
+        keyId,
+        orderId: rzpData.id,
+        amount: rzpData.amount,
+        currency: rzpData.currency || 'INR',
+        plan,
+        billingCycle,
+        storeSlug: targetStore.slug,
+        storeName: targetStore.name,
+        ownerName: owner.name,
+        ownerEmail: owner.email,
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/billing/verify') {
+      const { session, owner } = requireOwner(req);
+      const { keySecret, configured } = getRazorpayConfig();
+      if (!configured) {
+        return sendJson(res, 503, {
+          ok: false,
+          message: 'Razorpay is not configured on the server.',
+        });
+      }
+
+      const body = await readBody(req);
+      const orderId = String(body.razorpay_order_id || '').trim();
+      const paymentId = String(body.razorpay_payment_id || '').trim();
+      const signature = String(body.razorpay_signature || '').trim();
+      const targetSlug = String(body.storeSlug || session.storeSlug || '').trim();
+
+      if (!orderId || !paymentId || !signature) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Missing Razorpay payment verification fields.',
+        });
+      }
+
+      const payment = getPaymentByOrderId(orderId);
+      const targetStore = getStoreBySlug(targetSlug);
+      if (
+        !payment ||
+        !targetStore ||
+        payment.store_id !== targetStore.id ||
+        !storeBelongsToOwnerSession(targetStore, session)
+      ) {
+        return sendJson(res, 404, {
+          ok: false,
+          message: 'Order not found for this store.',
+        });
+      }
+
+      const expectedSig = createHmac('sha256', keySecret)
+        .update(`${orderId}|${paymentId}`)
+        .digest('hex');
+
+      const expectedBuf = Buffer.from(expectedSig, 'hex');
+      const actualBuf = Buffer.from(signature, 'hex');
+      if (
+        expectedBuf.length !== actualBuf.length ||
+        !timingSafeEqual(expectedBuf, actualBuf)
+      ) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Invalid Razorpay payment signature.',
+        });
+      }
+
+      activatePaidPlanForPayment(payment, paymentId);
+
+      const overview = getOwnerStoresOverview({
+        ownerId: owner.id,
+        ownerEmail: owner.email,
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        message: `Payment verified! Activated ${PLAN_LIMITS[payment.plan]?.name || payment.plan} plan.`,
+        plan: payment.plan,
+        billingCycle: payment.billing_cycle,
+        paymentId,
+        ...overview,
+        state: getStoreState(targetStore.slug, { scope: 'staff', demoMode: isDemoMode() }),
+      });
+    }
+
+    // Razorpay Webhook (server-to-server payment confirmation)
+    if (req.method === 'POST' && pathname === '/api/webhooks/razorpay') {
+      const { webhookSecret, configured } = getRazorpayConfig();
+      if (!configured || !webhookSecret) {
+        return sendJson(res, 503, { ok: false, message: 'Razorpay webhook not configured.' });
+      }
+      const rawPayload = await readRawBody(req);
+      const signature = String(req.headers['x-razorpay-signature'] || '').trim();
+      if (!signature) {
+        return sendJson(res, 400, { ok: false, message: 'Missing Razorpay webhook signature.' });
+      }
+      const expectedSig = createHmac('sha256', webhookSecret)
+        .update(rawPayload)
+        .digest('hex');
+      const expectedBuf = Buffer.from(expectedSig, 'hex');
+      const actualBuf = Buffer.from(signature, 'hex');
+      if (
+        expectedBuf.length !== actualBuf.length ||
+        !timingSafeEqual(expectedBuf, actualBuf)
+      ) {
+        return sendJson(res, 400, { ok: false, message: 'Invalid webhook signature.' });
+      }
+
+      const event = JSON.parse(rawPayload || '{}');
+      if (event.event === 'payment.captured' || event.event === 'order.paid') {
+        const payEntity = event.payload?.payment?.entity;
+        const orderEntity = event.payload?.order?.entity;
+        const orderId = payEntity?.order_id || orderEntity?.id;
+        const paymentId = payEntity?.id || `webhook_${Date.now()}`;
+        if (orderId) {
+          const payment = getPaymentByOrderId(orderId);
+          if (payment) {
+            activatePaidPlanForPayment(payment, paymentId);
+          }
+        }
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
     // SUPER ADMIN ROUTES
     if (req.method === 'POST' && pathname === '/api/superadmin/login') {
+      enforceRateLimit(req, 'superadmin-login', 15, 60000);
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
@@ -964,11 +1414,26 @@ const server = createServer(async (req, res) => {
       });
     }
 
-    // Customer Multi-Store Wallet lookup by phone
+    // Customer Multi-Store Wallet lookup (scoped by customer token, staff session, or demo fallback)
     if (req.method === 'GET' && pathname === '/api/wallet') {
-      const phone = url.searchParams.get('phone') || '';
-      const cards = getCustomerWallet(phone);
-      return sendJson(res, 200, { ok: true, cards });
+      const custSession = getCustomerSession(req);
+      if (custSession) {
+        const cards = getCustomerWallet(custSession.phone || custSession.normalizedPhone);
+        return sendJson(res, 200, { ok: true, cards });
+      }
+      const staffSession = getSession(req);
+      const requestedPhone = url.searchParams.get('phone') || '';
+      if (staffSession) {
+        return sendJson(res, 200, { ok: true, cards: getCustomerWallet(requestedPhone) });
+      }
+      if (
+        isDemoMode() &&
+        normalizePhone(requestedPhone) &&
+        normalizePhone(requestedPhone) === normalizePhone(SEED_CUSTOMERS[0]?.phone || '')
+      ) {
+        return sendJson(res, 200, { ok: true, cards: getCustomerWallet(requestedPhone) });
+      }
+      return sendJson(res, 401, { ok: false, message: 'Customer session required.', cards: [] });
     }
 
     // Store-scoped endpoints: /api/stores/:slug/...
@@ -1012,13 +1477,15 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // Get full store state
+    // Get store state (staff sees full store; customer sees own card; public sees branding/rewards/menu only)
     if (req.method === 'GET' && subPath === '/state') {
-      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+      return sendJson(res, 200, { ok: true, state: getScopedStoreState(req, store) });
     }
 
-    // Customer Sign-In / Join by Phone
-    if (req.method === 'POST' && subPath === '/customers/login') {
+    // Customer OTP request
+    if (req.method === 'POST' && subPath === '/customers/request-otp') {
+      enforceRateLimit(req, 'customer-otp', 10, 60000);
+      assertStoreActive(store);
       const body = await readBody(req);
       const cleanPhone = normalizePhone(body.phone);
       if (!cleanPhone || cleanPhone.length < 7) {
@@ -1026,6 +1493,74 @@ const server = createServer(async (req, res) => {
           ok: false,
           message: 'Enter a valid phone number.',
         });
+      }
+
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      createCustomerOtp({
+        storeId: store.id,
+        normalizedPhone: cleanPhone,
+        codeHash: hashSecret(code),
+        ttlMinutes: 5,
+      });
+      await sendCustomerOtpSms({
+        phone: formatPhoneDisplay(body.phone),
+        code,
+        storeName: store.name,
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        otpSent: true,
+        message: 'Verification code sent to your phone.',
+        ...(isDemoMode() ? { devOtp: code } : {}),
+      });
+    }
+
+    // Customer Sign-In / Join by Phone
+    if (req.method === 'POST' && subPath === '/customers/login') {
+      enforceRateLimit(req, 'customer-login', 30, 60000);
+      const body = await readBody(req);
+      const cleanPhone = normalizePhone(body.phone);
+      if (!cleanPhone || cleanPhone.length < 7) {
+        return sendJson(res, 400, {
+          ok: false,
+          message: 'Enter a valid phone number.',
+        });
+      }
+
+      if (isOtpRequired()) {
+        const staffSession = getSession(req);
+        const isStaffForStore =
+          staffSession &&
+          (staffSession.role === 'owner'
+            ? storeBelongsToOwnerSession(store, staffSession)
+            : staffSession.storeSlug === store.slug);
+        const existingVerifiedToken = getCustomerSession(req);
+        const samePhoneVerified =
+          existingVerifiedToken &&
+          existingVerifiedToken.normalizedPhone === cleanPhone;
+
+        if (!isStaffForStore && !samePhoneVerified) {
+          if (!body.otp) {
+            return sendJson(res, 401, {
+              ok: false,
+              otpRequired: true,
+              message: 'Phone verification OTP is required.',
+            });
+          }
+          const check = verifyAndConsumeCustomerOtp({
+            storeId: store.id,
+            normalizedPhone: cleanPhone,
+            code: body.otp,
+          });
+          if (!check.ok) {
+            return sendJson(res, 401, {
+              ok: false,
+              otpRequired: true,
+              message: check.message,
+            });
+          }
+        }
       }
 
       const existing = db
@@ -1040,11 +1575,22 @@ const server = createServer(async (req, res) => {
             existing.id
           );
         }
+        const customerToken = createSessionToken();
+        createCustomerSession({
+          token: customerToken,
+          storeId: store.id,
+          customerId: existing.id,
+        });
         return sendJson(res, 200, {
           ok: true,
           isNew: false,
           customerId: existing.id,
-          state: getStoreState(slug),
+          customerToken,
+          state: getStoreState(slug, {
+            scope: 'customer',
+            customerId: existing.id,
+            demoMode: isDemoMode(),
+          }),
         });
       }
 
@@ -1070,12 +1616,24 @@ const server = createServer(async (req, res) => {
         ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 1, 0, NULL, ?)`
       ).run(id, store.id, displayName, formatPhoneDisplay(body.phone), cleanPhone, now);
 
+      const customerToken = createSessionToken();
+      createCustomerSession({
+        token: customerToken,
+        storeId: store.id,
+        customerId: id,
+      });
+
       broadcastStoreUpdate(slug, 'customer-joined');
       return sendJson(res, 201, {
         ok: true,
         isNew: true,
         customerId: id,
-        state: getStoreState(slug),
+        customerToken,
+        state: getStoreState(slug, {
+          scope: 'customer',
+          customerId: id,
+          demoMode: isDemoMode(),
+        }),
       });
     }
 
@@ -1083,6 +1641,7 @@ const server = createServer(async (req, res) => {
     const custPatchMatch = subPath.match(/^\/customers\/([^/]+)$/);
     if (req.method === 'PATCH' && custPatchMatch) {
       const customerId = decodeURIComponent(custPatchMatch[1]);
+      requireCustomerOrStaff(req, store, customerId);
       const body = await readBody(req);
       const cust = db
         .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
@@ -1098,13 +1657,18 @@ const server = createServer(async (req, res) => {
       ).run(nextName, nextPhone, nextNorm, cust.id);
 
       broadcastStoreUpdate(slug, 'customer-updated');
-      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+      return sendJson(res, 200, {
+        ok: true,
+        state: getScopedStoreState(req, store, cust.id),
+      });
     }
 
     // Customer Check-in via Counter Token or Store QR
     if (req.method === 'POST' && subPath === '/checkin') {
+      enforceRateLimit(req, 'checkin', 30, 60000);
       assertStoreActive(store);
       const body = await readBody(req);
+      requireCustomerOrStaff(req, store, body.customerId);
       const customer = db
         .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
         .get(body.customerId, store.id);
@@ -1158,7 +1722,7 @@ const server = createServer(async (req, res) => {
           message: resStamp.rolledOver
             ? `Previous card completed! Started new card at ${resStamp.nextStamps} of ${store.total_slots} stamps.`
             : `+${token.count} stamp${token.count > 1 ? 's' : ''} added! Now ${resStamp.nextStamps} of ${store.total_slots}.`,
-          state: getStoreState(slug),
+          state: getScopedStoreState(req, store, customer.id),
         });
       }
 
@@ -1210,13 +1774,14 @@ const server = createServer(async (req, res) => {
         message: resStamp.rolledOver
           ? `Card completed! Started new card at 1 of ${store.total_slots} stamps.`
           : `Stamp added! ${resStamp.nextStamps} of ${store.total_slots} stamps.`,
-        state: getStoreState(slug),
+        state: getScopedStoreState(req, store, customer.id),
       });
     }
 
     // Start next card cycle
     if (req.method === 'POST' && subPath === '/cards/new') {
       const body = await readBody(req);
+      requireCustomerOrStaff(req, store, body.customerId);
       const cust = db
         .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
         .get(body.customerId, store.id);
@@ -1241,13 +1806,17 @@ const server = createServer(async (req, res) => {
       );
 
       broadcastStoreUpdate(slug, 'new-card');
-      return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
+      return sendJson(res, 200, {
+        ok: true,
+        state: getScopedStoreState(req, store, cust.id),
+      });
     }
 
     // Redeem reward
     if (req.method === 'POST' && subPath === '/redemptions') {
       assertStoreActive(store);
       const body = await readBody(req);
+      requireCustomerOrStaff(req, store, body.customerId);
       const customer = db
         .prepare('SELECT * FROM customers WHERE id = ? AND store_id = ?')
         .get(body.customerId, store.id);
@@ -1285,7 +1854,7 @@ const server = createServer(async (req, res) => {
             verified: Boolean(existing.verified),
             verifiedAt: existing.verified_at,
           },
-          state: getStoreState(slug),
+          state: getScopedStoreState(req, store, customer.id),
         });
       }
 
@@ -1344,7 +1913,7 @@ const server = createServer(async (req, res) => {
           verified: false,
           verifiedAt: null,
         },
-        state: getStoreState(slug),
+        state: getScopedStoreState(req, store, customer.id),
       });
     }
 
@@ -1708,6 +2277,16 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, state: getStoreState(slug) });
     }
 
+    if (req.method === 'GET' && subPath === '/payments') {
+      requireStaff(req, slug, true);
+      const { configured } = getRazorpayConfig();
+      return sendJson(res, 200, {
+        ok: true,
+        razorpayConfigured: configured,
+        payments: getStorePayments(store.id),
+      });
+    }
+
     if (req.method === 'POST' && subPath === '/plan') {
       requireStaff(req, slug, true);
       const body = await readBody(req);
@@ -1716,6 +2295,16 @@ const server = createServer(async (req, res) => {
         body.billingCycle === 'monthly' || body.billingCycle === 'yearly'
           ? body.billingCycle
           : store.billing_cycle;
+
+      const { configured: razorpayConfigured } = getRazorpayConfig();
+      if (razorpayConfigured && nextPlan !== 'trial' && nextPlan !== store.plan) {
+        return sendJson(res, 402, {
+          ok: false,
+          paymentRequired: true,
+          message: 'Complete Razorpay checkout to switch to a paid plan.',
+        });
+      }
+
       db.prepare('UPDATE stores SET plan = ?, billing_cycle = ? WHERE id = ?').run(
         nextPlan,
         nextCycle,

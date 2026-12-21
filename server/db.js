@@ -3,10 +3,14 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { SEED_BUSINESS, SEED_CUSTOMERS, SEED_REWARDS } from '../src/data/seed.js';
-import { hashSecret, PLAN_LIMITS } from './auth.js';
+import { hashSecret, PLAN_LIMITS, verifySecret } from './auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DB_PATH = join(__dirname, 'data', 'stampcart.db');
+const DB_PATH = process.env.DB_PATH?.trim()
+  ? process.env.DB_PATH.trim()
+  : process.env.DATA_DIR?.trim()
+    ? join(process.env.DATA_DIR.trim(), 'stampcart.db')
+    : join(__dirname, 'data', 'stampcart.db');
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
@@ -131,6 +135,49 @@ export function initDatabase() {
       token TEXT PRIMARY KEY,
       email TEXT NOT NULL,
       expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS payments (
+      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      owner_id TEXT REFERENCES owners(id) ON DELETE SET NULL,
+      plan TEXT NOT NULL,
+      billing_cycle TEXT NOT NULL,
+      amount_paise INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'INR',
+      razorpay_order_id TEXT UNIQUE NOT NULL,
+      razorpay_payment_id TEXT,
+      status TEXT NOT NULL DEFAULT 'created',
+      created_at TEXT NOT NULL,
+      paid_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_sessions (
+      token TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_otp_codes (
+      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      normalized_phone TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     );
   `);
 
@@ -410,9 +457,13 @@ export function getStoreBySlug(slug) {
   return db.prepare('SELECT * FROM stores WHERE slug = ?').get(slug);
 }
 
-export function getStoreState(slug) {
+export function getStoreState(slug, options = {}) {
   const store = getStoreBySlug(slug);
   if (!store) return null;
+
+  const scope = options.scope || 'staff';
+  const targetCustomerId = options.customerId || null;
+  const demoPublicFallback = Boolean(options.demoMode && slug === SEED_BUSINESS.id);
 
   const rewards = db
     .prepare(
@@ -420,48 +471,89 @@ export function getStoreState(slug) {
     )
     .all(store.id);
 
-  const customerRows = db
-    .prepare(
-      `SELECT id, name, phone, stamps, visits, total_stamps_earned AS totalStampsEarned,
-              card_cycle AS cardCycle, cards_completed AS cardsCompleted,
-              last_self_scan_at AS lastSelfScanAt, joined_at AS joinedAt
-       FROM customers WHERE store_id = ? ORDER BY joined_at DESC`
-    )
-    .all(store.id);
-
   const historyStmt = db.prepare(
     'SELECT id, date, type, count, note FROM stamp_history WHERE customer_id = ? ORDER BY date DESC LIMIT 40'
   );
 
-  const customers = customerRows.map((c) => ({
-    ...c,
-    history: historyStmt.all(c.id),
-  }));
+  let customers = [];
+  let redemptions = [];
+  let counterTokens = [];
+  let lastStampAction = null;
 
-  const redemptions = db
-    .prepare(
-      `SELECT id, code, reward_id AS rewardId, reward_label AS rewardLabel,
-              reward_title AS rewardTitle, customer_id AS customerId,
-              customer_name AS customerName, customer_phone AS customerPhone,
-              card_cycle AS cardCycle, redeemed_at AS redeemedAt,
-              verified, verified_at AS verifiedAt
-       FROM redemptions WHERE store_id = ? ORDER BY redeemed_at DESC`
-    )
-    .all(store.id)
-    .map((r) => ({ ...r, verified: Boolean(r.verified) }));
+  if (scope === 'staff') {
+    const customerRows = db
+      .prepare(
+        `SELECT id, name, phone, stamps, visits, total_stamps_earned AS totalStampsEarned,
+                card_cycle AS cardCycle, cards_completed AS cardsCompleted,
+                last_self_scan_at AS lastSelfScanAt, joined_at AS joinedAt
+         FROM customers WHERE store_id = ? ORDER BY joined_at DESC`
+      )
+      .all(store.id);
 
-  const counterTokens = db
-    .prepare(
-      `SELECT code, count, created_at AS createdAt, expires_at AS expiresAt,
-              used, used_at AS usedAt, used_by_customer_id AS usedByCustomerId
-       FROM counter_tokens WHERE store_id = ? ORDER BY created_at DESC LIMIT 10`
-    )
-    .all(store.id)
-    .map((t) => ({ ...t, used: Boolean(t.used) }));
+    customers = customerRows.map((c) => ({
+      ...c,
+      history: historyStmt.all(c.id),
+    }));
 
-  const lastActionRow = db
-    .prepare('SELECT snapshot_json FROM last_stamp_actions WHERE store_id = ?')
-    .get(store.id);
+    redemptions = db
+      .prepare(
+        `SELECT id, code, reward_id AS rewardId, reward_label AS rewardLabel,
+                reward_title AS rewardTitle, customer_id AS customerId,
+                customer_name AS customerName, customer_phone AS customerPhone,
+                card_cycle AS cardCycle, redeemed_at AS redeemedAt,
+                verified, verified_at AS verifiedAt
+         FROM redemptions WHERE store_id = ? ORDER BY redeemed_at DESC`
+      )
+      .all(store.id)
+      .map((r) => ({ ...r, verified: Boolean(r.verified) }));
+
+    counterTokens = db
+      .prepare(
+        `SELECT code, count, created_at AS createdAt, expires_at AS expiresAt,
+                used, used_at AS usedAt, used_by_customer_id AS usedByCustomerId
+         FROM counter_tokens WHERE store_id = ? ORDER BY created_at DESC LIMIT 10`
+      )
+      .all(store.id)
+      .map((t) => ({ ...t, used: Boolean(t.used) }));
+
+    const lastActionRow = db
+      .prepare('SELECT snapshot_json FROM last_stamp_actions WHERE store_id = ?')
+      .get(store.id);
+    lastStampAction = lastActionRow ? JSON.parse(lastActionRow.snapshot_json) : null;
+  } else {
+    const scopedId =
+      scope === 'customer' && targetCustomerId
+        ? targetCustomerId
+        : demoPublicFallback
+          ? SEED_CUSTOMERS[0]?.id || null
+          : null;
+
+    if (scopedId) {
+      const custRow = db
+        .prepare(
+          `SELECT id, name, phone, stamps, visits, total_stamps_earned AS totalStampsEarned,
+                  card_cycle AS cardCycle, cards_completed AS cardsCompleted,
+                  last_self_scan_at AS lastSelfScanAt, joined_at AS joinedAt
+           FROM customers WHERE store_id = ? AND id = ?`
+        )
+        .get(store.id, scopedId);
+
+      if (custRow) {
+        customers = [{ ...custRow, history: historyStmt.all(custRow.id) }];
+        redemptions = db
+          .prepare(
+            `SELECT id, code, reward_id AS rewardId, reward_label AS rewardLabel,
+                    reward_title AS rewardTitle, customer_id AS customerId,
+                    customer_name AS customerName, customer_phone AS customerPhone,
+                    card_cycle AS cardCycle, redeemed_at AS redeemedAt,
+                    verified, verified_at AS verifiedAt
+             FROM redemptions WHERE store_id = ? AND customer_id = ? ORDER BY redeemed_at DESC`
+          )
+          .all(store.id, custRow.id)
+          .map((r) => ({ ...r, verified: Boolean(r.verified) }));
+      }
+    }
+  }
 
   return {
     version: 2,
@@ -494,7 +586,7 @@ export function getStoreState(slug) {
     activeCustomerId: customers[0]?.id || null,
     redemptions,
     counterTokens,
-    lastStampAction: lastActionRow ? JSON.parse(lastActionRow.snapshot_json) : null,
+    lastStampAction,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -548,6 +640,148 @@ export function getOwnerStoresOverview({ ownerId, ownerEmail }) {
     maxLocations,
     highestPlan,
   };
+}
+
+export function createPaymentRecord({
+  storeId,
+  ownerId,
+  plan,
+  billingCycle,
+  amountPaise,
+  currency = 'INR',
+  razorpayOrderId,
+}) {
+  const id = `pay-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO payments (
+       id, store_id, owner_id, plan, billing_cycle, amount_paise, currency,
+       razorpay_order_id, status, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'created', ?)`
+  ).run(id, storeId, ownerId || null, plan, billingCycle, amountPaise, currency, razorpayOrderId, now);
+  return db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+}
+
+export function getPaymentByOrderId(orderId) {
+  if (!orderId) return null;
+  return db.prepare('SELECT * FROM payments WHERE razorpay_order_id = ?').get(orderId);
+}
+
+export function markPaymentPaid(paymentId, razorpayPaymentId) {
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE payments SET status = 'paid', razorpay_payment_id = ?, paid_at = ? WHERE id = ?"
+  ).run(razorpayPaymentId, now, paymentId);
+  return db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+}
+
+export function createCustomerSession({ token, storeId, customerId, ttlDays = 30 }) {
+  const expiresAt = new Date(Date.now() + ttlDays * 24 * 3600 * 1000).toISOString();
+  db.prepare(
+    'INSERT INTO customer_sessions (token, store_id, customer_id, expires_at) VALUES (?, ?, ?, ?)'
+  ).run(token, storeId, customerId, expiresAt);
+  return { token, storeId, customerId, expiresAt };
+}
+
+export function getCustomerSessionByToken(token) {
+  if (!token) return null;
+  const row = db
+    .prepare(
+      `SELECT cs.token, cs.store_id AS storeId, cs.customer_id AS customerId, cs.expires_at AS expiresAt,
+              c.normalized_phone AS normalizedPhone, c.phone AS phone
+       FROM customer_sessions cs
+       JOIN customers c ON c.id = cs.customer_id
+       WHERE cs.token = ?`
+    )
+    .get(token);
+  if (!row) return null;
+  if (new Date(row.expiresAt).getTime() < Date.now()) {
+    db.prepare('DELETE FROM customer_sessions WHERE token = ?').run(token);
+    return null;
+  }
+  return row;
+}
+
+export function createPasswordResetToken({ ownerId, email, codeHash, ttlMinutes = 15 }) {
+  const id = `prt-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString();
+  db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE owner_id = ? AND used = 0').run(ownerId);
+  db.prepare(
+    `INSERT INTO password_reset_tokens (id, owner_id, email, code_hash, expires_at, used, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?)`
+  ).run(id, ownerId, email.toLowerCase(), codeHash, expiresAt, now);
+  return { id, expiresAt };
+}
+
+export function getActivePasswordResetTokens(email) {
+  return db
+    .prepare(
+      `SELECT * FROM password_reset_tokens
+       WHERE LOWER(email) = ? AND used = 0
+       ORDER BY created_at DESC LIMIT 5`
+    )
+    .all(String(email || '').trim().toLowerCase());
+}
+
+export function markPasswordResetUsed(id) {
+  db.prepare('UPDATE password_reset_tokens SET used = 1 WHERE id = ?').run(id);
+}
+
+export function createCustomerOtp({ storeId, normalizedPhone, codeHash, ttlMinutes = 5 }) {
+  const id = `otp-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString();
+  db.prepare(
+    'UPDATE customer_otp_codes SET used = 1 WHERE store_id = ? AND normalized_phone = ? AND used = 0'
+  ).run(storeId, normalizedPhone);
+  db.prepare(
+    `INSERT INTO customer_otp_codes (id, store_id, normalized_phone, code_hash, attempts, expires_at, used, created_at)
+     VALUES (?, ?, ?, ?, 0, ?, 0, ?)`
+  ).run(id, storeId, normalizedPhone, codeHash, expiresAt, now);
+  return { id, expiresAt };
+}
+
+export function verifyAndConsumeCustomerOtp({ storeId, normalizedPhone, code }) {
+  const rows = db
+    .prepare(
+      `SELECT * FROM customer_otp_codes
+       WHERE store_id = ? AND normalized_phone = ? AND used = 0
+       ORDER BY created_at DESC LIMIT 3`
+    )
+    .all(storeId, normalizedPhone);
+
+  const latest = rows[0];
+  if (!latest || new Date(latest.expires_at).getTime() <= Date.now()) {
+    return { ok: false, message: 'OTP expired or not requested. Request a new code.' };
+  }
+  if ((latest.attempts || 0) >= 5) {
+    db.prepare('UPDATE customer_otp_codes SET used = 1 WHERE id = ?').run(latest.id);
+    return { ok: false, message: 'Too many invalid OTP attempts. Request a new code.' };
+  }
+  if (!verifySecret(String(code || '').trim(), latest.code_hash)) {
+    db.prepare('UPDATE customer_otp_codes SET attempts = attempts + 1 WHERE id = ?').run(
+      latest.id
+    );
+    return { ok: false, message: 'Invalid OTP code. Please check and try again.' };
+  }
+  db.prepare('UPDATE customer_otp_codes SET used = 1 WHERE id = ?').run(latest.id);
+  return { ok: true };
+}
+
+export function getStorePayments(storeId) {
+  return db
+    .prepare(
+      `SELECT id, plan, billing_cycle AS billingCycle, amount_paise AS amountPaise,
+              currency, razorpay_order_id AS razorpayOrderId,
+              razorpay_payment_id AS razorpayPaymentId, status,
+              created_at AS createdAt, paid_at AS paidAt
+       FROM payments
+       WHERE store_id = ?
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all(storeId);
 }
 
 export function getAllStoresOverview() {

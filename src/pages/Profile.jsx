@@ -1,17 +1,16 @@
 import {
   Award,
-  LogIn,
   Phone,
   RotateCcw,
   Save,
   ShieldAlert,
   Stamp,
   Trophy,
-  User,
   Wallet,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { CustomerJoinForm } from '../components/auth/CustomerJoinForm';
 import { ScreenHeader } from '../components/layout/ScreenHeader';
 import { WalletModal } from '../components/layout/WalletModal';
 import { Button } from '../components/ui/Button';
@@ -85,7 +84,6 @@ export default function Profile({ onToast }) {
     walletCards,
     storeSlug,
     updateProfile,
-    loginOrRegisterCustomer,
     resetDemo,
     isOwner,
   } = useLoyalty();
@@ -95,29 +93,9 @@ export default function Profile({ onToast }) {
       ? `/s/${encodeURIComponent(storeSlug)}`
       : '';
 
-  const [switchPhone, setSwitchPhone] = useState('');
-  const [switchName, setSwitchName] = useState('');
-  const [switchError, setSwitchError] = useState('');
-
   const handleSave = ({ name, phone }) => {
     updateProfile({ name, phone });
     onToast?.('Profile updated!');
-  };
-
-  const handleSwitchOrJoin = async (e) => {
-    e.preventDefault();
-    const res = await loginOrRegisterCustomer({
-      phone: switchPhone,
-      name: switchName,
-    });
-    if (!res.ok) {
-      setSwitchError(res.message);
-      return;
-    }
-    setSwitchError('');
-    setSwitchPhone('');
-    setSwitchName('');
-    onToast?.(res.message);
   };
 
   const handleReset = async () => {
@@ -171,73 +149,13 @@ export default function Profile({ onToast }) {
         </div>
 
         {/* Sign In or Join by Phone */}
-        <form
-          onSubmit={handleSwitchOrJoin}
-          className="rounded-3xl border border-line bg-card p-4 shadow-sm space-y-3"
-        >
-          <div>
-            <h2 className="font-display text-sm font-bold text-ink">
-              Switch or Join with Phone
-            </h2>
-            <p className="text-[11px] text-muted">
-              Enter your phone number to load your existing loyalty card or start a new one.
-            </p>
-          </div>
-
-          <div>
-            <label
-              htmlFor="switch-phone"
-              className="block text-xs font-medium text-muted mb-1"
-            >
-              Phone Number
-            </label>
-            <div className="relative">
-              <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-              <input
-                id="switch-phone"
-                type="tel"
-                value={switchPhone}
-                onChange={(e) => {
-                  setSwitchPhone(e.target.value);
-                  if (switchError) setSwitchError('');
-                }}
-                placeholder="+91 98765 43210"
-                className="min-h-[44px] w-full rounded-xl border border-line bg-surface pl-10 pr-3.5 text-sm text-ink focus:border-accent focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="switch-name"
-              className="block text-xs font-medium text-muted mb-1"
-            >
-              Your Name (for new members)
-            </label>
-            <div className="relative">
-              <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-              <input
-                id="switch-name"
-                type="text"
-                value={switchName}
-                onChange={(e) => setSwitchName(e.target.value)}
-                placeholder="e.g. Ananya Rao"
-                className="min-h-[44px] w-full rounded-xl border border-line bg-surface pl-10 pr-3.5 text-sm text-ink focus:border-accent focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {switchError && (
-            <p role="alert" className="text-xs font-medium text-danger">
-              {switchError}
-            </p>
-          )}
-
-          <Button type="submit" variant="secondary" className="w-full">
-            <LogIn className="h-4 w-4" />
-            Open My Card
-          </Button>
-        </form>
+        <CustomerJoinForm
+          title="Switch or Join with Phone"
+          subtitle="Enter your phone number to load your existing loyalty card or start a new one."
+          submitLabel="Open My Card"
+          variant="secondary"
+          onSuccess={(res) => onToast?.(res.message)}
+        />
 
         {/* Edit Current Member Details */}
         <MemberDetailsForm

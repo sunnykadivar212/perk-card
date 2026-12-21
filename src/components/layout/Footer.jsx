@@ -1,7 +1,6 @@
 import { Mail, MessageCircle, Phone, QrCode } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { BRAND } from '../../config/brand';
-import { InstagramIcon } from '../ui/SocialIcons';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -106,19 +105,22 @@ export function Footer() {
         </div>
 
         <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-line pt-6 sm:flex-row">
-          <p className="text-xs text-muted">
-            © {CURRENT_YEAR} {BRAND.productName}. Sample demo featuring Tea Post.
-          </p>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-muted">
+            <span>© {CURRENT_YEAR} {BRAND.productName}.</span>
+            <Link to="/privacy" className="hover:text-accent transition-colors">
+              Privacy Policy
+            </Link>
+            <Link to="/terms" className="hover:text-accent transition-colors">
+              Terms
+            </Link>
+            <Link to="/refund-policy" className="hover:text-accent transition-colors">
+              Refund Policy
+            </Link>
+            <Link to="/contact" className="hover:text-accent transition-colors">
+              Contact Us
+            </Link>
+          </div>
           <div className="flex items-center gap-3">
-            <a
-              href="https://instagram.com/example"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Instagram"
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-line text-muted hover:border-accent hover:text-accent transition-colors"
-            >
-              <InstagramIcon className="h-4 w-4" />
-            </a>
             <a
               href={BRAND.supportPhoneHref}
               aria-label="Call support"

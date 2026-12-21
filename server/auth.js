@@ -5,6 +5,8 @@ export const PLAN_LIMITS = {
     name: 'Free Trial',
     monthly: 0,
     yearly: 0,
+    inrMonthly: 0,
+    inrYearly: 0,
     maxRewards: 1,
     maxCustomers: 100,
     maxLocations: 1,
@@ -14,6 +16,8 @@ export const PLAN_LIMITS = {
     name: 'Starter',
     monthly: 19,
     yearly: 15,
+    inrMonthly: 499,
+    inrYearly: 399,
     maxRewards: 5,
     maxCustomers: 1000,
     maxLocations: 1,
@@ -23,6 +27,8 @@ export const PLAN_LIMITS = {
     name: 'Growth',
     monthly: 39,
     yearly: 31,
+    inrMonthly: 999,
+    inrYearly: 799,
     maxRewards: Infinity,
     maxCustomers: Infinity,
     maxLocations: 1,
@@ -32,12 +38,22 @@ export const PLAN_LIMITS = {
     name: 'Pro',
     monthly: 79,
     yearly: 63,
+    inrMonthly: 1999,
+    inrYearly: 1599,
     maxRewards: Infinity,
     maxCustomers: Infinity,
     maxLocations: 5,
     allowCsvExport: true,
   },
 };
+
+export function getPlanChargeInPaise(plan, billingCycle = 'yearly') {
+  const tier = PLAN_LIMITS[plan];
+  if (!tier || plan === 'trial') return 0;
+  const inrAmount =
+    billingCycle === 'monthly' ? tier.inrMonthly : tier.inrYearly * 12;
+  return Math.max(0, Math.round(inrAmount * 100));
+}
 
 export const SUPERADMIN_CONFIG = {
   email: (process.env.SUPERADMIN_EMAIL || 'admin@perkcard.demo').toLowerCase(),

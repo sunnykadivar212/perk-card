@@ -6,6 +6,7 @@ const Admin = lazy(() => import('./pages/Admin'));
 const Signup = lazy(() => import('./pages/Signup'));
 const Login = lazy(() => import('./pages/Login'));
 const SuperAdmin = lazy(() => import('./pages/SuperAdmin'));
+const Legal = lazy(() => import('./pages/Legal'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 const CustomerAppShell = lazy(() =>
   import('./components/layout/CustomerAppShell').then((mod) => ({
@@ -32,6 +33,10 @@ export function AppRoutes() {
         <Route path="/signup" element={<Signup />} />
         <Route path="/login" element={<Login />} />
         <Route path="/superadmin" element={<SuperAdmin />} />
+        <Route path="/privacy" element={<Legal page="privacy" />} />
+        <Route path="/terms" element={<Legal page="terms" />} />
+        <Route path="/refund-policy" element={<Legal page="refund" />} />
+        <Route path="/contact" element={<Legal page="contact" />} />
 
         {/* Default store (Tea Post) */}
         <Route path="/app" element={<Navigate to="/app/stamps" replace />} />

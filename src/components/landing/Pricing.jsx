@@ -22,8 +22,8 @@ const TIERS = [
   {
     id: 'starter',
     name: 'Starter',
-    monthly: 19,
-    yearly: 15,
+    monthly: 499,
+    yearly: 399,
     desc: 'Perfect for a single café, bakery, or tea counter.',
     features: [
       '1 store location & custom QR standee',
@@ -37,8 +37,8 @@ const TIERS = [
   {
     id: 'growth',
     name: 'Growth',
-    monthly: 39,
-    yearly: 31,
+    monthly: 999,
+    yearly: 799,
     desc: 'For busy neighborhood spots growing repeat visits every week.',
     features: [
       'Unlimited customers & stamps',
@@ -52,8 +52,8 @@ const TIERS = [
   {
     id: 'pro',
     name: 'Pro',
-    monthly: 79,
-    yearly: 63,
+    monthly: 1999,
+    yearly: 1599,
     desc: 'Multi-branch brands wanting analytics and custom branding.',
     features: [
       'Up to 5 store locations',
@@ -127,7 +127,7 @@ export function Pricing() {
 
                   <div className="mt-5 flex items-baseline gap-1">
                     <span className="font-display text-4xl font-extrabold text-ink">
-                      {price === 0 ? 'Free' : `$${price}`}
+                      {price === 0 ? 'Free' : `₹${price.toLocaleString('en-IN')}`}
                     </span>
                     <span className="text-sm text-muted">
                       {price === 0 ? '/ 14 days' : '/month'}

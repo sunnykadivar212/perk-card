@@ -1,8 +1,9 @@
-import { Check, CreditCard, Plus, Save, Store, Trash2, UtensilsCrossed } from 'lucide-react';
-import { useState } from 'react';
+import { Check, CreditCard, Plus, Receipt, Save, Store, Trash2, UtensilsCrossed } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { BRAND } from '../../config/brand';
 import { DEFAULT_THEME } from '../../config/theme';
 import { formatCurrency } from '../../utils/format';
+import { PLAN_PRICING } from '../../utils/razorpay';
 import { Button } from '../ui/Button';
 import { ThemePicker } from './ThemePicker';
 
@@ -19,6 +20,7 @@ export function BusinessSettings({
   onAddMenuItem,
   onRemoveMenuItem,
   onChangePlan,
+  onFetchPayments,
   onFeedback,
 }) {
   const [name, setName] = useState(business.name || '');
@@ -40,6 +42,24 @@ export function BusinessSettings({
   const [itemCategory, setItemCategory] = useState('Coffee');
   const [itemDesc, setItemDesc] = useState('');
   const [itemVeg, setItemVeg] = useState(true);
+  const [billingCycle, setBillingCycle] = useState(business.billingCycle || 'yearly');
+  const [payingPlan, setPayingPlan] = useState(null);
+  const [payments, setPayments] = useState([]);
+
+  useEffect(() => {
+    if (!onFetchPayments) return undefined;
+    let cancelled = false;
+    onFetchPayments()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.payments)) {
+          setPayments(res.payments);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [onFetchPayments]);
 
   const handleSaveStore = async (e) => {
     e.preventDefault();
@@ -210,46 +230,131 @@ export function BusinessSettings({
         </Button>
 
         {onChangePlan && (
-          <div className="border-t border-line pt-4 space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="border-t border-line pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted">
                 <CreditCard className="h-3.5 w-3.5 text-accent" />
-                Subscription Plan
+                Subscription Plan (Razorpay)
               </p>
-              <span className="rounded-full bg-brand-light px-2.5 py-0.5 text-[11px] font-bold uppercase text-brand-fg">
-                {business.plan || 'growth'}
-              </span>
+              <div className="inline-flex rounded-lg bg-surface p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('monthly')}
+                  className={`rounded-md px-2.5 py-1 ${
+                    billingCycle === 'monthly' ? 'bg-card text-ink shadow-sm' : 'text-muted'
+                  }`}
+                >
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('yearly')}
+                  className={`rounded-md px-2.5 py-1 ${
+                    billingCycle === 'yearly' ? 'bg-brand text-white shadow-sm' : 'text-muted'
+                  }`}
+                >
+                  Yearly (Save 20%)
+                </button>
+              </div>
             </div>
+
             <div className="grid gap-2 sm:grid-cols-2">
               {PLAN_OPTIONS.map((p) => {
                 const active = (business.plan || 'growth') === p.id;
+                const pricing = PLAN_PRICING[p.id];
+                const monthlyRate =
+                  billingCycle === 'monthly' ? pricing.monthly : pricing.yearly;
+                const isBusy = payingPlan === p.id;
                 return (
                   <button
                     key={p.id}
                     type="button"
+                    disabled={Boolean(payingPlan)}
                     onClick={async () => {
-                      const res = await onChangePlan({ plan: p.id });
-                      if (res?.ok) {
-                        onFeedback?.(`Switched plan to ${p.name}.`);
-                      } else {
-                        onFeedback?.(res?.message || 'Could not update plan.', 'error');
+                      if (active && p.id === 'trial') return;
+                      setPayingPlan(p.id);
+                      try {
+                        const res = await onChangePlan({ plan: p.id, billingCycle });
+                        if (res?.ok) {
+                          onFeedback?.(res.message || `Activated ${p.name} plan.`);
+                          onFetchPayments?.()
+                            .then((data) => {
+                              if (Array.isArray(data?.payments)) {
+                                setPayments(data.payments);
+                              }
+                            })
+                            .catch(() => {});
+                        } else if (!res?.cancelled) {
+                          onFeedback?.(res?.message || 'Could not update plan.', 'error');
+                        }
+                      } finally {
+                        setPayingPlan(null);
                       }
                     }}
-                    className={`rounded-2xl border p-2.5 text-left transition-colors ${
+                    className={`rounded-2xl border p-2.5 text-left transition-colors disabled:opacity-60 ${
                       active
                         ? 'border-accent bg-brand-light/60'
                         : 'border-line bg-surface hover:border-accent/40'
                     }`}
                   >
-                    <p className="flex items-center gap-1 text-xs font-bold text-ink">
-                      {active && <Check className="h-3.5 w-3.5 text-accent" />}
-                      {p.name}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-1 text-xs font-bold text-ink">
+                        {active && <Check className="h-3.5 w-3.5 text-accent" />}
+                        {isBusy ? 'Opening Razorpay...' : p.name}
+                      </p>
+                      <span className="text-[11px] font-bold text-accent">
+                        {monthlyRate === 0
+                          ? 'Free'
+                          : billingCycle === 'yearly'
+                            ? `₹${(monthlyRate * 12).toLocaleString('en-IN')}/yr`
+                            : `₹${monthlyRate.toLocaleString('en-IN')}/mo`}
+                      </span>
+                    </div>
                     <p className="mt-0.5 text-[10px] text-muted">{p.desc}</p>
                   </button>
                 );
               })}
             </div>
+
+            {payments.length > 0 && (
+              <div className="rounded-2xl border border-line bg-surface/60 p-3 space-y-2">
+                <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                  <Receipt className="h-3.5 w-3.5 text-accent" />
+                  Recent Razorpay Payments
+                </p>
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {payments.slice(0, 5).map((pay) => (
+                    <div
+                      key={pay.id}
+                      className="flex items-center justify-between gap-2 text-[11px] border-b border-line/50 pb-1 last:border-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold capitalize text-ink">
+                          {pay.plan} ({pay.billingCycle})
+                        </span>
+                        <span className="ml-2 font-mono text-[10px] text-muted">
+                          {pay.razorpayPaymentId || pay.razorpayOrderId}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-semibold text-ink">
+                          ₹{Math.round((pay.amountPaise || 0) / 100).toLocaleString('en-IN')}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            pay.status === 'paid'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {pay.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </form>
