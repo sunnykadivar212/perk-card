@@ -32,14 +32,16 @@ export function StoreQR({
     business?.slug && business.slug !== 'teapost'
       ? `/s/${encodeURIComponent(business.slug)}`
       : '';
-  const standeeUrl =
+  const buildScanUrl = (code) =>
     typeof window !== 'undefined'
-      ? `${window.location.origin}${basePath}/app/scan?code=${encodeURIComponent(business.storeCode)}`
-      : business.storeCode;
+      ? `${window.location.origin}${basePath}/app/scan?code=${encodeURIComponent(code)}`
+      : code;
+
+  const standeeUrl = buildScanUrl(business.storeCode);
 
   const qrValue =
     mode === 'live' && activeLiveToken
-      ? `STAMPCART-CHECKIN:${activeLiveToken.code}`
+      ? buildScanUrl(activeLiveToken.code)
       : standeeUrl;
 
   const handleDownloadPng = () => {

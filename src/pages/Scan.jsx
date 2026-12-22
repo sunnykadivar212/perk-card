@@ -28,6 +28,11 @@ export default function Scan({ onNavigate, onToast }) {
   const [pendingCode, setPendingCode] = useState('');
   const processedSearchRef = useRef('');
 
+  const goToStamps = useCallback(() => {
+    if (onNavigate) onNavigate('stamps');
+    else navigate(`${basePath}/app/stamps`, { replace: true });
+  }, [onNavigate, navigate, basePath]);
+
   const handleCode = useCallback(
     async (rawCode, customerIdOverride = null) => {
       const result = await claimCounterCheckin(rawCode, customerIdOverride);
@@ -56,9 +61,10 @@ export default function Scan({ onNavigate, onToast }) {
       setScanError('');
       setLastResult(result);
       onToast?.(result.message);
+      goToStamps();
       return result;
     },
-    [claimCounterCheckin, navigate, onToast]
+    [claimCounterCheckin, navigate, onToast, goToStamps]
   );
 
   // Auto-claim if customer arrived by scanning a printed store QR URL (?code=... or ?store=...)
@@ -79,11 +85,6 @@ export default function Scan({ onNavigate, onToast }) {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [storeReady, storeSlug, location.search, handleCode]);
-
-  const goToStamps = () => {
-    if (onNavigate) onNavigate('stamps');
-    else navigate(`${basePath}/app/stamps`);
-  };
 
   return (
     <div className="flex flex-1 flex-col">
