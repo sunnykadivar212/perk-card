@@ -73,7 +73,7 @@ function SuperAdminLogin({ onLoggedIn, demoMode }) {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@perkcard.demo"
+                placeholder="admin@repeatly.demo"
                 className="min-h-[44px] w-full rounded-xl border border-line bg-surface pl-10 pr-3.5 text-sm text-ink focus:border-accent focus:outline-none"
               />
             </div>
@@ -114,12 +114,12 @@ function SuperAdminLogin({ onLoggedIn, demoMode }) {
               className="w-full"
               disabled={loading}
               onClick={async () => {
-                setEmail('admin@perkcard.demo');
+                setEmail('admin@repeatly.demo');
                 setPassword('superadmin123');
                 setLoading(true);
                 try {
                   const res = await api.superAdminLogin({
-                    email: 'admin@perkcard.demo',
+                    email: 'admin@repeatly.demo',
                     password: 'superadmin123',
                   });
                   onLoggedIn(res);

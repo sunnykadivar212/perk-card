@@ -33,7 +33,7 @@ export function Testimonials() {
             Loved by independent cafés, salons &amp; bakeries
           </h2>
           <p className="mt-2 text-xs text-muted">
-            Fictional sample testimonials illustrating how local businesses use PerkCard.
+            Fictional sample testimonials illustrating how local businesses use Repeatly.
           </p>
         </div>
 

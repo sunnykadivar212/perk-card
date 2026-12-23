@@ -198,7 +198,7 @@ export function setAuthSession(session) {
     // Ignore storage failures
   }
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event('perkcard-auth-changed'));
+    window.dispatchEvent(new Event('repeatly-auth-changed'));
   }
 }
 

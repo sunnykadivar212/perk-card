@@ -179,8 +179,8 @@ export function LoyaltyProvider({ children }) {
   // Sync authSession whenever sessionStorage changes (e.g. SuperAdmin impersonate or logout)
   useEffect(() => {
     const syncAuth = () => setAuthState(getAuthSession());
-    window.addEventListener('perkcard-auth-changed', syncAuth);
-    return () => window.removeEventListener('perkcard-auth-changed', syncAuth);
+    window.addEventListener('repeatly-auth-changed', syncAuth);
+    return () => window.removeEventListener('repeatly-auth-changed', syncAuth);
   }, []);
 
   // Verify existing auth token against backend

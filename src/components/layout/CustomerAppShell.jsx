@@ -165,7 +165,7 @@ export function CustomerAppShell({ embedded = false }) {
             to="/"
             className="mt-5 inline-flex items-center gap-1.5 rounded-full bg-brand px-5 py-2.5 text-xs font-semibold text-white"
           >
-            Back to PerkCard
+            Back to Repeatly
           </Link>
         </div>
       </div>
@@ -181,7 +181,7 @@ export function CustomerAppShell({ embedded = false }) {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-ink transition-colors"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Back to PerkCard site
+          Back to Repeatly site
         </Link>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted">
@@ -202,7 +202,7 @@ export function CustomerAppShell({ embedded = false }) {
       {/* Mobile compact quick bar */}
       <div className="flex md:hidden items-center justify-between bg-brand-deep px-4 py-2 text-[11px] text-white/85">
         <Link to="/" className="font-medium hover:text-white">
-          ← PerkCard
+          ← Repeatly
         </Link>
         <Link to={`${basePath}/admin`} className="font-semibold text-amber-300">
           Owner Admin →
