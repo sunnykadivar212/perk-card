@@ -2,7 +2,7 @@
  * Central brand configuration — rename the product or adjust theme tokens here.
  */
 export const BRAND = {
-  productName: 'Repeatly',
+  productName: 'TapStamp',
   tagline: 'Small Businesses. Big Loyalty.',
   subTagline:
     'Replace paper punch cards with a QR-powered digital stamp card. No app download needed — customers scan, collect stamps, and unlock rewards in seconds.',

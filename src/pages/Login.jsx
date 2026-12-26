@@ -1,6 +1,7 @@
 import { ArrowLeft, Building2, ChevronRight, KeyRound, Lock, Mail, Store, Unlock } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { BrandLogo } from '../components/ui/BrandLogo';
 import { Button } from '../components/ui/Button';
 import { Tabs } from '../components/ui/Tabs';
 import { BRAND } from '../config/brand';
@@ -125,6 +126,10 @@ export default function Login() {
           <Link to="/signup" className="text-xs font-semibold text-accent hover:underline">
             Create Store →
           </Link>
+        </div>
+
+        <div className="flex justify-center mb-3">
+          <BrandLogo size="md" />
         </div>
 
         <h1 className="mt-2 font-display text-2xl font-bold text-ink text-center">

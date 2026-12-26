@@ -56,7 +56,7 @@ export function getPlanChargeInPaise(plan, billingCycle = 'yearly') {
 }
 
 export const SUPERADMIN_CONFIG = {
-  email: (process.env.SUPERADMIN_EMAIL || 'admin@repeatly.demo').toLowerCase(),
+  email: (process.env.SUPERADMIN_EMAIL || 'admin@tapstamp.demo').toLowerCase(),
   password: process.env.SUPERADMIN_PASSWORD || 'superadmin123',
 };
 

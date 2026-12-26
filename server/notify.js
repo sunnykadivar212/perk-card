@@ -23,7 +23,7 @@ export function isOtpRequired() {
 
 export async function sendPasswordResetEmail({ email, code }) {
   const resendKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail = process.env.EMAIL_FROM?.trim() || 'Repeatly <onboarding@resend.dev>';
+  const fromEmail = process.env.EMAIL_FROM?.trim() || 'TapStamp <onboarding@resend.dev>';
   const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
 
   if (resendKey) {
@@ -36,8 +36,8 @@ export async function sendPasswordResetEmail({ email, code }) {
       body: JSON.stringify({
         from: fromEmail,
         to: [email],
-        subject: 'Repeatly Owner Password Reset Code',
-        html: `<p>Your Repeatly password reset code is <strong>${code}</strong>.</p><p>It expires in 15 minutes.</p>`,
+        subject: 'TapStamp Owner Password Reset Code',
+        html: `<p>Your TapStamp password reset code is <strong>${code}</strong>.</p><p>It expires in 15 minutes.</p>`,
       }),
     });
     if (!res.ok) {
@@ -59,7 +59,7 @@ export async function sendPasswordResetEmail({ email, code }) {
     return { delivered: true, provider: 'webhook' };
   }
 
-  console.log(`[Repeatly Password Reset] Owner ${email} reset code: ${code}`);
+  console.log(`[TapStamp Password Reset] Owner ${email} reset code: ${code}`);
   return { delivered: false, provider: 'console' };
 }
 
@@ -80,7 +80,7 @@ export async function sendCustomerOtpSms({ phone, code, storeName }) {
       },
       body: JSON.stringify({
         route: 'q',
-        message: `Your ${storeName || 'Repeatly'} loyalty verification code is ${code}. Valid for 5 minutes.`,
+        message: `Your ${storeName || 'TapStamp'} loyalty verification code is ${code}. Valid for 5 minutes.`,
         language: 'english',
         numbers: digits,
       }),
@@ -98,7 +98,7 @@ export async function sendCustomerOtpSms({ phone, code, storeName }) {
     const body = new URLSearchParams({
       To: toE164,
       From: twilioFrom,
-      Body: `Your ${storeName || 'Repeatly'} loyalty code is ${code}. Valid for 5 mins.`,
+      Body: `Your ${storeName || 'TapStamp'} loyalty code is ${code}. Valid for 5 mins.`,
     });
     const auth = Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64');
     const res = await fetch(
@@ -131,6 +131,6 @@ export async function sendCustomerOtpSms({ phone, code, storeName }) {
     return { delivered: true, provider: 'webhook' };
   }
 
-  console.log(`[Repeatly Customer OTP] ${phone} (${storeName || 'Store'}): ${code}`);
+  console.log(`[TapStamp Customer OTP] ${phone} (${storeName || 'Store'}): ${code}`);
   return { delivered: false, provider: 'console' };
 }

@@ -11,7 +11,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'How does reward redemption prevent double-use?',
-    a: 'When a customer taps Redeem, Repeatly generates a unique 6-character one-time code and QR. Cashiers verify it inside the Admin dashboard so each code can only be claimed once.',
+    a: 'When a customer taps Redeem, TapStamp generates a unique 6-character one-time code and QR. Cashiers verify it inside the Admin dashboard so each code can only be claimed once.',
   },
   {
     q: 'Can I customize the number of stamps and reward milestones?',

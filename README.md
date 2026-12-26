@@ -1,4 +1,4 @@
-# Repeatly — Digital Stamp Card Web App
+# TapStamp — Digital Stamp Card Web App
 
 A mobile-first digital loyalty stamp card web application built with **React 18, Vite, Tailwind CSS, React Router v6, Framer Motion, QRCode.react, html5-qrcode, and canvas-confetti**.
 
@@ -50,7 +50,7 @@ npm run build    # Production build to dist/
 
 ## Going to Production
 
-To launch Repeatly for real merchants:
+To launch TapStamp for real merchants:
 
 1. **Real Backend & Database:** Replace `src/services/api.js` with a PostgreSQL / Supabase / REST API storing businesses, customers, stamps, and single-use redemption tokens transactionally.
 2. **Authentication:** Replace the demo PIN gate with proper merchant authentication (JWT / OAuth / Clerk / Supabase Auth) and role-based cashier permissions.

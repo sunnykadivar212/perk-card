@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 56" fill="none" role="img" aria-label="TapStamp">
+  <defs>
+    <linearGradient id="ts-bg" x1="10" y1="8" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#288943" />
+      <stop offset="100%" stop-color="#154B24" />
+    </linearGradient>
+    <linearGradient id="ts-gold" x1="27" y1="14" x2="42" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5BD2E" />
+      <stop offset="100%" stop-color="#D9960C" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(4, 4)">
+    <rect width="48" height="48" rx="13" fill="url(#ts-bg)" />
+    <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="12.25" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <path d="M36.8 7.4a11.5 11.5 0 0 1 4.9 6.6" stroke="#F5EFE6" stroke-opacity="0.88" stroke-width="2.2" stroke-linecap="round" />
+    <rect x="8.5" y="15.5" width="25" height="24" rx="6" fill="#F5EFE6" />
+    <circle cx="15.75" cy="23.25" r="2.65" fill="#237A3B" fill-opacity="0.28" />
+    <circle cx="15.75" cy="32.25" r="2.65" fill="#237A3B" fill-opacity="0.28" />
+    <circle cx="25.25" cy="32.25" r="2.65" fill="#237A3B" fill-opacity="0.28" />
+    <circle cx="30.5" cy="17.5" r="9.7" fill="#1C622F" />
+    <circle cx="30.5" cy="17.5" r="7.7" fill="url(#ts-gold)" />
+    <path d="M27.1 17.6l2.25 2.25 4.55-4.7" stroke="#101511" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="64" y="37" font-family="Poppins, Inter, system-ui, -apple-system, sans-serif" font-size="28" font-weight="800" letter-spacing="-0.6">
+    <tspan fill="#F5EFE6">Tap</tspan><tspan fill="#E6A817">Stamp</tspan>
+  </text>
+</svg>

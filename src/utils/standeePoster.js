@@ -202,7 +202,7 @@ export function downloadStandeePng({
   // Footer
   ctx.fillStyle = tokens.muted;
   ctx.font = '500 22px Inter, system-ui, sans-serif';
-  ctx.fillText('Powered by Repeatly · Instant Browser Loyalty', width / 2, 1418);
+  ctx.fillText('Powered by TapStamp · Instant Browser Loyalty', width / 2, 1418);
 
   const link = document.createElement('a');
   link.href = canvas.toDataURL('image/png');
@@ -363,7 +363,7 @@ export function printStandeePdf({
           ? `<div class="rewards-title">UNLOCKABLE REWARDS</div><div class="rewards">${rewardsHtml}</div>`
           : ''
       }
-      <div class="foot">Powered by Repeatly · Save or Print as PDF</div>
+      <div class="foot">Powered by TapStamp · Save or Print as PDF</div>
     </div>
   </div>
   <script>

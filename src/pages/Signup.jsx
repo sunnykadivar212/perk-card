@@ -1,7 +1,8 @@
-import { ArrowLeft, Check, KeyRound, Lock, Mail, QrCode, Store, User } from 'lucide-react';
+import { ArrowLeft, Check, KeyRound, Lock, Mail, Store, User } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ThemePicker } from '../components/admin/ThemePicker';
+import { TapStampMark } from '../components/ui/BrandLogo';
 import { Button } from '../components/ui/Button';
 import { BRAND } from '../config/brand';
 import { DEFAULT_THEME } from '../config/theme';
@@ -139,9 +140,7 @@ export default function Signup() {
           <div className="lg:col-span-5 space-y-4">
             <div className="rounded-3xl border border-line bg-card p-6 shadow-soft">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand text-white">
-                  <QrCode className="h-5 w-5" />
-                </div>
+                <TapStampMark className="h-10 w-10 shrink-0" />
                 <div>
                   <h1 className="font-display text-lg font-bold text-ink">
                     Launch Your Loyalty Card

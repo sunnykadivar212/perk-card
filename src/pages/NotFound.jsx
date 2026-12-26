@@ -16,7 +16,7 @@ export default function NotFound() {
           This stamp slot doesn&apos;t exist
         </h1>
         <p className="mt-2 text-sm text-muted">
-          Head back to the Repeatly landing page or open the Tea Post loyalty card.
+          Head back to the TapStamp landing page or open the Tea Post loyalty card.
         </p>
         <div className="mt-6 flex flex-col sm:flex-row gap-2.5 justify-center">
           <Link to="/">

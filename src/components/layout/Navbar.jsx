@@ -1,7 +1,7 @@
-import { Menu, QrCode, X } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BRAND } from '../../config/brand';
+import { BrandLogo } from '../ui/BrandLogo';
 import { Button } from '../ui/Button';
 
 const NAV_LINKS = [
@@ -17,13 +17,11 @@ export function Navbar() {
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-bg/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
-        <Link to="/" className="flex items-center gap-2.5 group">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand text-white shadow-sm transition-transform group-hover:scale-105">
-            <QrCode className="h-5 w-5" />
-          </div>
-          <span className="font-display text-lg font-bold tracking-tight text-ink">
-            {BRAND.productName}
-          </span>
+        <Link to="/" className="flex items-center group">
+          <BrandLogo
+            size="md"
+            markClassName="transition-transform group-hover:scale-105"
+          />
         </Link>
 
         <nav className="hidden md:flex items-center gap-7" aria-label="Primary">

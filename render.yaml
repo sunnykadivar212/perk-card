@@ -1,13 +1,13 @@
 services:
   - type: web
-    name: repeatly-app
+    name: tapstamp-app
     runtime: node
     plan: starter
     buildCommand: npm ci && VITE_DEMO_MODE=false npm run build
     startCommand: node server/index.js
     healthCheckPath: /api/health
     disk:
-      name: repeatly-data
+      name: tapstamp-data
       mountPath: /data
       sizeGB: 1
     envVars:

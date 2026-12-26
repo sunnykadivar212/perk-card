@@ -19,7 +19,7 @@ function PageLoader() {
     <div className="min-h-screen bg-bg flex items-center justify-center">
       <div className="flex flex-col items-center gap-3">
         <div className="h-9 w-9 animate-spin rounded-full border-4 border-brand-light border-t-brand" />
-        <p className="text-xs font-medium text-muted">Loading Repeatly...</p>
+        <p className="text-xs font-medium text-muted">Loading TapStamp...</p>
       </div>
     </div>
   );

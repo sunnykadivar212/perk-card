@@ -1,6 +1,7 @@
-import { Mail, MessageCircle, Phone, QrCode } from 'lucide-react';
+import { Mail, MessageCircle, Phone } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { BRAND } from '../../config/brand';
+import { BrandLogo } from '../ui/BrandLogo';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -10,13 +11,8 @@ export function Footer() {
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
         <div className="grid gap-8 md:grid-cols-4">
           <div className="md:col-span-2">
-            <Link to="/" className="inline-flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand text-white">
-                <QrCode className="h-5 w-5" />
-              </div>
-              <span className="font-display text-lg font-bold text-ink">
-                {BRAND.productName}
-              </span>
+            <Link to="/" className="inline-flex items-center">
+              <BrandLogo size="sm" />
             </Link>
             <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted">
               Digital loyalty stamp cards built for neighborhood cafés, salons, and local shops. Replace paper punch cards in five minutes.

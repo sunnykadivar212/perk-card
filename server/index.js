@@ -2368,5 +2368,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Repeatly API & Server listening on http://localhost:${PORT}`);
+  console.log(`TapStamp API & Server listening on http://localhost:${PORT}`);
 });

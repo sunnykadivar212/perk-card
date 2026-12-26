@@ -179,8 +179,8 @@ export function LoyaltyProvider({ children }) {
   // Sync authSession whenever sessionStorage changes (e.g. SuperAdmin impersonate or logout)
   useEffect(() => {
     const syncAuth = () => setAuthState(getAuthSession());
-    window.addEventListener('repeatly-auth-changed', syncAuth);
-    return () => window.removeEventListener('repeatly-auth-changed', syncAuth);
+    window.addEventListener('tapstamp-auth-changed', syncAuth);
+    return () => window.removeEventListener('tapstamp-auth-changed', syncAuth);
   }, []);
 
   // Verify existing auth token against backend
